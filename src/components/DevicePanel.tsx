@@ -2,7 +2,7 @@
 //   - 조작 기구(버튼/스위치/비상정지/센서)는 입력 X 를 만든다 (b접점 배선이면 반전)
 //   - 출력 Y 는 램프·부저·모터·실린더 솔레노이드를 구동한다
 //   - 실린더는 행정 시간에 따라 움직이고 전진끝/후진끝 센서 입력을 만든다
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { IOEntry } from '../ladder/model';
 import type { Monitor } from './LadderEditor';
 import { DEVICE_TYPES, autoDevices, newDevice, type Device, type DeviceType, type LampColor } from '../sim/devices';
@@ -19,12 +19,36 @@ interface Props {
 
 const LAMP: Record<LampColor, string> = { red: '#ef4444', green: '#22c55e', yellow: '#facc15', white: '#f8fafc', blue: '#3b82f6' };
 const OPERATORS: DeviceType[] = ['pushbutton', 'selector', 'estop', 'sensor'];
+const GAP = 8, SNAP = 8, EST_H = 124;
+const cardW = (d: Device) => (d.type.startsWith('cylinder') ? 200 : 112);
+const hasPos = (d: Device) => typeof d.px === 'number' && typeof d.py === 'number';
+
+/** 위치가 없는 기구는 기존 기구 아래에 흐름 배치 */
+export function layoutDevices(ds: Device[], width: number): Record<string, { x: number; y: number }> {
+  const out: Record<string, { x: number; y: number }> = {};
+  let bottom = 0;
+  for (const d of ds) if (hasPos(d)) { out[d.id] = { x: d.px!, y: d.py! }; bottom = Math.max(bottom, d.py! + EST_H); }
+  let x = GAP, y = bottom ? bottom + GAP : GAP;
+  for (const d of ds) {
+    if (hasPos(d)) continue;
+    const w = cardW(d);
+    if (x > GAP && x + w > width - GAP) { x = GAP; y += EST_H + GAP; }
+    out[d.id] = { x, y };
+    x += w + GAP;
+  }
+  return out;
+}
 
 export default function DevicePanel({ devices, io, onChange, monitor, running, setInput, resetKey }: Props) {
   const [op, setOp] = useState<Record<string, boolean>>({});   // 조작 상태 (눌림/켜짐)
   const [pos, setPos] = useState<Record<string, number>>({});  // 실린더 위치 0~1
   const [edit, setEdit] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [width, setWidth] = useState(800);
+  const [canvasH, setCanvasH] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const sent = useRef<Record<string, boolean>>({});
   const live = useRef({ devices, monitor, running, op, pos, setInput });
   live.current = { devices, monitor, running, op, pos, setInput };
@@ -81,31 +105,77 @@ export default function DevicePanel({ devices, io, onChange, monitor, running, s
   const nameOf = (a: string) => io.find((e) => e.addr === a)?.name || '';
   const addrTag = (a: string, on: boolean) => a ? <span className={'dtag' + (on ? ' on' : '')} title={nameOf(a)}>{a}</span> : null;
 
+  // 패널 폭 추적 (자동 배치 줄바꿈)
+  useEffect(() => {
+    const el = bodyRef.current; if (!el) return;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    const onWin = () => setWidth(el.clientWidth);
+    ro.observe(el); onWin(); window.addEventListener('resize', onWin);
+    return () => { ro.disconnect(); window.removeEventListener('resize', onWin); };
+  }, [collapsed]);
+
+  const place = layoutDevices(devices, width);
+  const at = (d: Device) => (drag && drag.id === d.id ? drag : place[d.id]);
+
+  // 캔버스 높이 = 가장 아래 기구의 바닥
+  useLayoutEffect(() => {
+    let h = 0;
+    for (const d of devices) { const el = cardRefs.current[d.id]; const p = at(d); if (el && p) h = Math.max(h, p.y + el.offsetHeight); }
+    if (h + GAP !== canvasH) setCanvasH(h + GAP);
+    const w = bodyRef.current?.clientWidth; // ResizeObserver 가 늦게 오는 경우 대비
+    if (w && w !== width) setWidth(w);
+  });
+
+  /** 기구 드래그: 조작부(버튼·스위치)와 편집 입력칸은 제외, 4px 이상 움직여야 이동으로 본다 */
+  const startDrag = (e: React.PointerEvent, d: Device) => {
+    if (e.button !== 0) return;
+    const t = e.target as Element;
+    if (t.closest('select,input,button,label,textarea') || (!edit && t.closest('.dsvg.op'))) return;
+    const p0 = place[d.id]; const sx = e.clientX, sy = e.clientY;
+    let moved = false, cur = p0;
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+      cur = { x: Math.max(0, Math.round((p0.x + dx) / SNAP) * SNAP), y: Math.max(0, Math.round((p0.y + dy) / SNAP) * SNAP) };
+      setDrag({ id: d.id, ...cur });
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      setDrag(null);
+      if (!moved) return;
+      // 처음 옮길 때 나머지 기구도 현재 자리에 고정
+      onChange(devices.map((x) => (x.id === d.id ? { ...x, px: cur.x, py: cur.y } : hasPos(x) ? x : { ...x, px: place[x.id].x, py: place[x.id].y })), '기구 위치 이동');
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    e.preventDefault();
+  };
+
   const render = (d: Device) => {
     const o = !!op[d.id];
     switch (d.type) {
       case 'pushbutton': return (
-        <svg viewBox="0 0 80 70" className="dsvg"
-          onPointerDown={(e) => { try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* 캡처 불가 */ } press(d, true); }}
+        <svg viewBox="0 0 80 70" className="dsvg op"
+          onPointerDown={(e) => { if (edit) return; try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* 캡처 불가 */ } press(d, true); }}
           onPointerUp={() => press(d, false)} onPointerCancel={() => press(d, false)}>
           <rect x="18" y="12" width="44" height="44" rx="8" className="bezel" />
           <circle cx="40" cy="34" r={o ? 15 : 17} fill={LAMP[d.color]} stroke="#0003" strokeWidth="2" style={{ filter: o ? 'brightness(0.8)' : undefined }} />
           <text x="40" y="66" className="dsmall">{d.nc ? 'NC' : 'NO'}</text>
         </svg>);
       case 'selector': return (
-        <svg viewBox="0 0 80 70" className="dsvg" onClick={() => press(d, !o)}>
+        <svg viewBox="0 0 80 70" className="dsvg op" onClick={() => { if (!edit) press(d, !o); }}>
           <circle cx="40" cy="34" r="22" className="bezel" />
           <g transform={`rotate(${o ? 45 : -45} 40 34)`}><rect x="36" y="14" width="8" height="40" rx="3" fill="#334155" /><rect x="38" y="15" width="4" height="10" fill="#fff" /></g>
           <text x="14" y="12" className="dsmall">OFF</text><text x="66" y="12" className="dsmall">ON</text>
         </svg>);
       case 'estop': return (
-        <svg viewBox="0 0 80 70" className="dsvg" onClick={() => press(d, !o)}>
+        <svg viewBox="0 0 80 70" className="dsvg op" onClick={() => { if (!edit) press(d, !o); }}>
           <circle cx="40" cy="36" r="26" fill="#facc15" />
           <circle cx="40" cy="36" r={o ? 15 : 18} fill="#dc2626" stroke="#7f1d1d" strokeWidth="2" />
           <text x="40" y="68" className="dsmall">{o ? '눌림(래치)' : '해제'}</text>
         </svg>);
       case 'sensor': return (
-        <svg viewBox="0 0 80 70" className="dsvg" onClick={() => press(d, !o)}>
+        <svg viewBox="0 0 80 70" className="dsvg op" onClick={() => { if (!edit) press(d, !o); }}>
           <rect x="14" y="20" width="30" height="26" rx="4" fill="#475569" />
           <circle cx="44" cy="33" r="5" fill={o ? '#22c55e' : '#94a3b8'} />
           {o && <><rect x="52" y="22" width="16" height="22" fill="#a16207" rx="2" /><path d="M48 33 L52 33" stroke="#22c55e" strokeWidth="2" /></>}
@@ -185,14 +255,17 @@ export default function DevicePanel({ devices, io, onChange, monitor, running, s
         {edit && <select value="" onChange={(e) => { if (e.target.value) onChange([...devices, newDevice(e.target.value as DeviceType)], '기구 추가'); }}>
           <option value="">+ 기구 추가</option>{DEVICE_TYPES.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
         </select>}
+        {devices.some(hasPos) && <button onClick={() => onChange(devices.map(({ px: _x, py: _y, ...d }) => d), '기구 자동 정렬')} title="드래그로 옮긴 위치를 지우고 차례대로 다시 배치">정렬</button>}
         <button onClick={() => { if (!devices.length || confirm('I/O 할당표로 기구를 다시 구성할까요? (현재 패널 구성은 바뀝니다)')) onChange(autoDevices(io), '기구 자동 구성'); }} title="I/O 이름으로 기구 자동 배치">자동 구성</button>
         <button className={edit ? 'primary' : ''} onClick={() => setEdit(!edit)}>{edit ? '편집 완료' : '편집'}</button>
       </div>
       {!collapsed && (
-        <div className="dp-body">
+        <div className="dp-body" ref={bodyRef}>
           {!devices.length && <p className="muted pad">기구가 없습니다. [자동 구성]을 누르면 I/O 할당표의 이름(PB, 램프, 실린더 전진/후진, 센서…)으로 기구를 만듭니다.</p>}
-          {devices.map((d) => (
-            <div key={d.id} className={'dcard t-' + d.type}>
+          <div className="dp-canvas" style={{ height: canvasH }}>
+          {devices.map((d) => { const p = at(d) || { x: 0, y: 0 }; return (
+            <div key={d.id} ref={(el) => { cardRefs.current[d.id] = el; }} className={'dcard t-' + d.type + (drag?.id === d.id ? ' dragging' : '')}
+              style={{ left: p.x, top: p.y }} onPointerDown={(e) => startDrag(e, d)}>
               {render(d)}
               <div className="dlabel" title={d.label}>{d.label}</div>
               <div className="daddr">{addrs(d)}</div>
@@ -212,11 +285,11 @@ export default function DevicePanel({ devices, io, onChange, monitor, running, s
                   </>}
                   {d.type === 'display' && sel(d.d, (v) => upd(d.id, { d: v }), 'D', '데이터')}
                   {['lamp', 'pushbutton'].includes(d.type) && <select value={d.color} onChange={(e) => upd(d.id, { color: e.target.value as LampColor })}>{(['red', 'green', 'yellow', 'white', 'blue'] as LampColor[]).map((c) => <option key={c} value={c}>{{ red: '적색', green: '녹색', yellow: '황색', white: '백색', blue: '청색' }[c]}</option>)}</select>}
-                  <div className="row"><button onClick={() => { const i = devices.indexOf(d); if (i > 0) { const n = [...devices]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; onChange(n, '기구 이동'); } }}>◀</button><button onClick={() => { const i = devices.indexOf(d); if (i < devices.length - 1) { const n = [...devices]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; onChange(n, '기구 이동'); } }}>▶</button><button className="danger" onClick={() => onChange(devices.filter((x) => x.id !== d.id), '기구 삭제')}>삭제</button></div>
+                  <div className="row"><button className="danger" onClick={() => onChange(devices.filter((x) => x.id !== d.id), '기구 삭제')}>삭제</button></div>
                 </div>
               )}
-            </div>
-          ))}
+            </div>); })}
+          </div>
         </div>
       )}
     </div>

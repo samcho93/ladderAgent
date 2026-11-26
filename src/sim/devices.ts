@@ -21,6 +21,8 @@ export interface Device {
   nc: boolean;     // b접점 배선: 누르지 않았을 때 입력 ON
   color: LampColor;
   stroke?: number; // 실린더 행정 시간(초)
+  px?: number;     // 패널 위 위치(px). 없으면 자동 배치
+  py?: number;
 }
 
 export const DEVICE_TYPES: { type: DeviceType; label: string }[] = [
