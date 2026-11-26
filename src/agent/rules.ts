@@ -16,7 +16,7 @@ export function ruleAgent(prompt: string, current: { cpu: string; io: AgentResul
     const { errors } = parseIL(il);
     return {
       reply: errors.length ? `니모닉을 불러왔지만 오류가 있습니다: ${errors.map((e) => `${e.line}행 ${e.message}`).join(', ')}` : '입력한 니모닉을 래더로 변환했습니다.',
-      cpu: current.cpu, io: current.io, program_il: /END\s*$/i.test(il.trim()) ? il : il + '\nEND', notes,
+      cpu: current.cpu, io: current.io, devices: [], program_il: /END\s*$/i.test(il.trim()) ? il : il + '\nEND', notes,
     };
   }
 
@@ -32,7 +32,7 @@ export function ruleAgent(prompt: string, current: { cpu: string; io: AgentResul
   const ins = list.filter((e) => e.type === 'IN');
   const outs = list.filter((e) => e.type === 'OUT');
   if (!ins.length || !outs.length) {
-    return { reply: '입력(X)과 출력(Y)을 찾지 못했습니다. 예: "X0 시작 버튼, X1 정지 버튼, Y20 모터. 시작을 누르면 모터가 돌고 정지를 누르면 멈춤"', cpu: current.cpu, io: list, program_il: current.il || 'END', notes };
+    return { reply: '입력(X)과 출력(Y)을 찾지 못했습니다. 예: "X0 시작 버튼, X1 정지 버튼, Y20 모터. 시작을 누르면 모터가 돌고 정지를 누르면 멈춤"', cpu: current.cpu, io: list, devices: [], program_il: current.il || 'END', notes };
   }
   const start = ins.find((e) => /시작|기동|start|운전|on/i.test(e.name)) || ins[0];
   const stop = ins.find((e) => e !== start && /정지|stop|off|비상/i.test(e.name));
@@ -62,6 +62,6 @@ export function ruleAgent(prompt: string, current: { cpu: string; io: AgentResul
   lines.push('END');
   return {
     reply: `${start.name}(${start.addr})${selfHold ? '을 누르면 ' + first.name + '(' + first.addr + ')가 자기유지되고' : '이 켜지면 ' + first.name + '이(가) 동작하고'}${stop ? `, ${stop.name}(${stop.addr})로 정지합니다` : ''}.`,
-    cpu: current.cpu, io: list, program_il: lines.join('\n'), notes,
+    cpu: current.cpu, io: list, devices: [], program_il: lines.join('\n'), notes,
   };
 }

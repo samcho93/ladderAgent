@@ -15,6 +15,13 @@ export const AgentResult = z.object({
     comment: z.string(),
   })),
   program_il: z.string(),
+  devices: z.array(z.object({
+    type: z.enum(['pushbutton', 'selector', 'estop', 'sensor', 'lamp', 'buzzer', 'motor', 'display', 'cylinder_single', 'cylinder_double']),
+    label: z.string(),
+    x: z.string(), y: z.string(), y2: z.string(), x_fwd: z.string(), x_back: z.string(), d: z.string(),
+    nc: z.boolean(),
+    color: z.enum(['red', 'green', 'yellow', 'white', 'blue']),
+  })).default([]),
   notes: z.array(z.string()),
 });
 export type AgentResult = z.infer<typeof AgentResult>;
@@ -22,7 +29,7 @@ export type AgentResult = z.infer<typeof AgentResult>;
 export const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['reply', 'cpu', 'io', 'program_il', 'notes'],
+  required: ['reply', 'cpu', 'io', 'program_il', 'devices', 'notes'],
   properties: {
     reply: { type: 'string', description: '사용자에게 보여줄 한국어 설명 (동작 원리, 회로별 요약)' },
     cpu: { type: 'string', description: 'PLC CPU 기종 (예: Q03UDVCPU, FX5U-32M)' },
@@ -40,6 +47,26 @@ export const SCHEMA = {
       },
     },
     program_il: { type: 'string', description: 'MELSEC 니모닉(명령 리스트) 전체 프로그램. 한 줄에 명령 하나, 회로 설명은 "* 설명" 줄, 마지막은 END' },
+    devices: {
+      type: 'array',
+      description: '시뮬레이션 패널에 놓을 2D 기구. 모든 입력 X 는 조작 기구 또는 실린더 끝단 센서에, 모든 출력 Y 는 표시/구동 기구에 연결',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['type', 'label', 'x', 'y', 'y2', 'x_fwd', 'x_back', 'd', 'nc', 'color'],
+        properties: {
+          type: { type: 'string', enum: ['pushbutton', 'selector', 'estop', 'sensor', 'lamp', 'buzzer', 'motor', 'display', 'cylinder_single', 'cylinder_double'] },
+          label: { type: 'string', description: '패널에 표시할 이름' },
+          x: { type: 'string', description: 'pushbutton/selector/estop/sensor 의 입력 주소, 그 외 ""' },
+          y: { type: 'string', description: 'lamp/buzzer 출력, motor 정회전 출력, 실린더 전진 솔레노이드, 그 외 ""' },
+          y2: { type: 'string', description: 'motor 역회전 출력, cylinder_double 후진 솔레노이드, 그 외 ""' },
+          x_fwd: { type: 'string', description: '실린더 전진 끝 센서 입력, 없으면 ""' },
+          x_back: { type: 'string', description: '실린더 후진 끝 센서 입력, 없으면 ""' },
+          d: { type: 'string', description: 'display 가 보여줄 D 또는 C 주소, 그 외 ""' },
+          nc: { type: 'boolean', description: 'b접점 배선(누르지 않았을 때 입력 ON)이면 true' },
+          color: { type: 'string', enum: ['red', 'green', 'yellow', 'white', 'blue'], description: '램프·버튼 색' },
+        },
+      },
+    },
     notes: { type: 'array', items: { type: 'string' }, description: '가정한 내용, 주의 사항, 배선 시 확인할 점' },
   },
 } as const;
@@ -71,6 +98,10 @@ export const SYSTEM_PROMPT = `당신은 미쓰비시 MELSEC PLC(GX Works2/GX Wor
 - 정역 운전 등은 상호 인터록을 반드시 넣습니다.
 - io 배열에는 프로그램에서 쓰는 모든 X, Y, M, T, C, D 를 빠짐없이 넣고, 이름은 짧게, comment 에 상세 설명을 씁니다.
 - 기존 프로그램이 주어지면 사용자의 요청에 맞게 수정한 "전체" 프로그램을 다시 출력합니다 (부분만 출력하지 않음). 요청과 무관한 기존 회로·I/O 는 유지합니다.
+- devices 에는 시뮬레이션 패널 기구를 구성합니다: 버튼·스위치·비상정지·센서(입력), 램프·부저·모터·숫자표시기(출력),
+  단동 실린더(전진 솔레노이드 1개, 스프링 복귀) / 복동 실린더(전진·후진 솔레노이드 2개, 더블 솔레노이드 밸브)와 그 전진끝·후진끝 센서.
+  실린더 끝단 센서로 쓰는 입력은 별도 sensor 기구로 중복해 넣지 않습니다. 정역 모터는 motor 하나에 y(정)·y2(역)로 묶습니다.
+  b접점으로 배선한 입력(예: 비상정지 NC)은 nc=true 이며, 이때 프로그램에서는 평상시 ON 인 입력으로 처리해야 합니다.
 - reply 에는 회로별 동작 설명과 시뮬레이터에서 테스트하는 방법(어떤 입력을 켜면 무엇이 동작하는지)을 간단히 씁니다.`;
 
 export interface ChatTurn { role: 'user' | 'assistant'; content: any }

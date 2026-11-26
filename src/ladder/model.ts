@@ -12,7 +12,7 @@ export interface Rung { id: string; comment: string; cond: Node | null; outs: Br
 
 export type IOType = 'IN' | 'OUT' | 'M' | 'T' | 'C' | 'D';
 export interface IOEntry { addr: string; type: IOType; name: string; comment: string }
-export interface Project { name: string; cpu: string; io: IOEntry[]; rungs: Rung[] }
+export interface Project { name: string; cpu: string; io: IOEntry[]; rungs: Rung[]; devices?: import('../sim/devices').Device[] }
 
 let seq = 0;
 export const uid = (p = 'n') => `${p}${Date.now().toString(36)}${(seq++).toString(36)}`;

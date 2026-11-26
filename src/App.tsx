@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ChatPanel, { type ChatMsg } from './components/ChatPanel';
 import LadderEditor, { type Monitor, type Selection } from './components/LadderEditor';
 import IOTable from './components/IOTable';
+import DevicePanel from './components/DevicePanel';
+import { autoDevices, normalizeDevices } from './sim/devices';
 import type { IOEntry, Project, Rung } from './ladder/model';
 import { parseIL, programToIL, programToGxCsv, commentsToGxCsv, usedDevices, uid, programSteps, validDevice } from './ladder/model';
 import { Simulator } from './ladder/sim';
@@ -17,6 +19,7 @@ const LS_CONN = 'ladderAgent.connection';
 const LS_BRIDGE = 'ladderAgent.bridgeUrl';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:18787';
 const LS_BRIDGE_INSTALLED = 'ladderAgent.bridgeInstalled';
+const LS_AUTOSYNC = 'ladderAgent.samplcAutoSync';
 const IS_WINDOWS = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 const DL_EXE = './download/LadderAgentBridge.exe';
 const DL_CJS = './download/ladderagent-bridge.cjs';
@@ -101,6 +104,9 @@ export default function App() {
   const bridgeRef = useRef(new SamPLCBridge());
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [samplcReady, setSamplcReady] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
+  const [autoSync, setAutoSync] = useState(() => { try { return localStorage.getItem(LS_AUTOSYNC) !== '0'; } catch { return true; } });
+  const [syncState, setSyncState] = useState<'' | 'pending' | 'syncing' | 'done' | 'error'>('');
   const [samplcInfo, setSamplcInfo] = useState('');
   const [toast, setToast] = useState('');
 
@@ -133,7 +139,10 @@ export default function App() {
   // ───────── 에이전트 ─────────
   const applyResult = (r: AgentResult, rungs: Rung[]) => {
     const io: IOEntry[] = r.io.map((e) => ({ ...e, addr: e.addr.toUpperCase() }));
-    commit({ ...project, cpu: r.cpu || project.cpu, io, rungs }, '에이전트 생성');
+    // 시뮬레이션 패널: 에이전트가 구성한 기구, 없으면 I/O 이름으로 자동 구성
+    const devices = r.devices && r.devices.length ? normalizeDevices(r.devices) : autoDevices(io);
+    commit({ ...project, cpu: r.cpu || project.cpu, io, rungs, devices }, '에이전트 생성');
+    setResetKey((k) => k + 1);
     setSelection(null);
     if (running) simRef.current.rungs = rungs;
   };
@@ -346,9 +355,31 @@ export default function App() {
     if (engine === 'samplc') bridge.stop().catch(() => {});
   };
   const reset = () => {
-    setInputs({}); simRef.current.reset(); simRef.current.inputs.clear(); setMonitor(null);
+    setInputs({}); simRef.current.reset(); simRef.current.inputs.clear(); setMonitor(null); setResetKey((k) => k + 1);
     if (engine === 'samplc') { bridge.clearInputs().catch(() => {}); bridge.reset().catch(() => {}); }
   };
+  // ───────── SamPLC 자동 적용: 래더가 바뀌면 (생성·편집) 잠시 뒤 SamPLC 래더에도 반영 ─────────
+  const syncBusy = useRef(false);
+  useEffect(() => {
+    if (!autoSync || !samplcReady || !project.rungs.length) return;
+    setSyncState('pending');
+    const t = window.setTimeout(async () => {
+      if (syncBusy.current) return;
+      syncBusy.current = true; setSyncState('syncing');
+      try {
+        if (await sendToSamPLC()) {
+          // SamPLC 에서 실행 중이었다면 새 래더로 다시 실행하고 현재 입력을 유지
+          if (engine === 'samplc' && running) { await bridge.run(); if (Object.keys(inputs).length) await bridge.setInputs(inputs); }
+          setSyncState('done');
+        }
+      } catch { setSyncState('error'); } finally { syncBusy.current = false; }
+    }, 700);
+    return () => window.clearTimeout(t);
+  }, [il, project.cpu, samplcReady, autoSync]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 기구 정보가 없는 예전 프로젝트는 I/O 이름으로 패널을 자동 구성
+  useEffect(() => { if (project.devices === undefined && project.io.length) setProject((p) => ({ ...p, devices: autoDevices(p.io) })); }, [project.devices, project.io]);
+
   const switchEngine = (e: 'builtin' | 'samplc') => { if (running) stop(); setMonitor(null); setEngine(e); };
 
   // ───────── 파일 ─────────
@@ -417,7 +448,7 @@ export default function App() {
           <div className="tabs">
             <button className={tab === 'ladder' ? 'on' : ''} onClick={() => setTab('ladder')}>래더</button>
             <button className={tab === 'il' ? 'on' : ''} onClick={() => setTab('il')}>니모닉</button>
-            <button className={tab === 'samplc' ? 'on' : ''} onClick={() => setTab('samplc')}>SamPLC {samplcReady ? '●' : '○'}</button>
+            <button className={tab === 'samplc' ? 'on' : ''} onClick={() => setTab('samplc')} title={autoSync ? 'SamPLC 자동 적용 켜짐' : 'SamPLC 자동 적용 꺼짐'}>SamPLC {samplcReady ? '●' : '○'}{autoSync && samplcReady ? (syncState === 'syncing' || syncState === 'pending' ? ' ⟳' : syncState === 'done' ? ' ✓' : syncState === 'error' ? ' ⚠' : '') : ''}</button>
             <span className="spacer" />
             <span className="muted">{project.cpu} · {project.rungs.length}회로 · {steps}스텝{running ? ` · ${engine === 'builtin' ? '내장' : 'SamPLC'} 모니터 중` : ''}</span>
           </div>
@@ -437,6 +468,7 @@ export default function App() {
           <div className="tab-body samplc-tab" hidden={tab !== 'samplc'}>
             <div className="il-bar">
               <span className="muted">{samplcReady ? `연결됨 · ${samplcInfo}` : 'SamPLC 로딩 중… (브리지 응답 대기)'}</span>
+              <label className="chk" title="래더가 생성·편집되면 SamPLC 래더에도 자동으로 적용"><input type="checkbox" checked={autoSync} onChange={(e) => { setAutoSync(e.target.checked); save(LS_AUTOSYNC, e.target.checked ? '1' : '0'); }} /> 자동 적용</label>
               <button onClick={async () => { try { if (await sendToSamPLC()) setToast('SamPLC 로 래더를 전송했습니다'); } catch (e: any) { setToast('전송 실패: ' + e.message); } }} disabled={!samplcReady}>래더 전송</button>
               <button onClick={() => { setSamplcReady(false); if (frameRef.current) { bridge.attach(frameRef.current); frameRef.current.src = frameSrc; } }}>다시 연결</button>
               <a href={samplcUrl} target="_blank" rel="noreferrer">새 창 ↗</a>
@@ -444,6 +476,8 @@ export default function App() {
             <iframe ref={frameRef} src={frameSrc} title="SamPLC" className="samplc-frame"
               onLoad={() => { if (frameRef.current && !bridge.ready) bridge.attach(frameRef.current); }} />
           </div>
+          <DevicePanel devices={project.devices || []} io={project.io} monitor={monitor} running={running} setInput={setInput} resetKey={resetKey}
+            onChange={(devices, label) => commit({ ...project, devices }, label)} />
         </section>
 
         <IOTable io={project.io} used={used} monitor={monitor} running={running} inputs={inputs} setInput={setInput}
