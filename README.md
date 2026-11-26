@@ -67,7 +67,22 @@ npm run build    # dist/ 정적 파일
 | **Claude API (로컬 브리지)** | 브리지 PC 의 `ANTHROPIC_API_KEY` 또는 `ant auth login` | 키를 브라우저에 두지 않고 서버 쪽에서 API 호출 |
 | 오프라인 | 없음 | 규칙 기반 간이 생성 |
 
-### 로컬 브리지 실행
+### 브리지 설치 (다른 PC 에서 사용)
+
+1. 사이트를 열면 브리지를 자동으로 찾습니다. 없으면 왼쪽 위에 **⬇ 브리지 설치** 배너가 나타납니다.
+2. `LadderAgentBridge.exe` 를 받아 **한 번 실행**합니다. (서명되지 않은 파일이라 "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**.
+   백신 프로그램이 첫 실행 때 검사하느라 시작이 늦을 수 있습니다.)
+   - `%LOCALAPPDATA%\LadderAgent` 에 자신을 복사하고, **Windows 로그인 시 자동 실행**과 `ladderagent://` 링크를 등록한 뒤 창 없이 실행됩니다.
+   - 관리자 권한이 필요 없고(현재 사용자 레지스트리만 사용), Node.js 설치도 필요 없습니다.
+3. 사이트가 브리지를 감지하면 API 키가 없을 때 **Claude CLI 로 자동 연결**합니다.
+4. 이후에는 PC 를 켜면 브리지가 이미 실행 중이므로 사이트를 열자마자 바로 연결됩니다. 꺼져 있으면 배너의 **▶ 브리지 실행** 버튼(`ladderagent://start`)으로 켭니다.
+5. 제거: 설정(⚙) → **브리지 제거**, 또는 `LadderAgentBridge.exe --uninstall`. 로그는 `%LOCALAPPDATA%\LadderAgent\bridge.log`.
+
+- Claude CLI 모드를 쓰려면 그 PC 에 Claude Code 가 설치·로그인되어 있어야 합니다 (PowerShell: `irm https://claude.ai/install.ps1 | iex` 후 `claude` 실행).
+- macOS/Linux: `ladderagent-bridge.cjs` 를 받아 `node ladderagent-bridge.cjs` 로 실행합니다 (Node.js 20 이상).
+- 브라우저는 보안상 파일을 받아서 **스스로 실행할 수 없기 때문에**, 처음 한 번의 실행은 사용자가 해야 합니다.
+
+### 로컬 브리지 실행 (개발)
 
 ```bash
 npm install
@@ -95,6 +110,7 @@ src/
 bridge/
   server.mjs               로컬 브리지 (Claude CLI `claude -p --json-schema` / 서버 쪽 Claude API)
   test-cli.mts             브리지 점검 스크립트
+  build-exe.mjs            배포 파일 빌드 (Windows 단일 실행 파일 LadderAgentBridge.exe, 단일 스크립트 .cjs)
   ladder/model.ts          래더 모델(직렬/병렬 트리 + 출력 분기), 니모닉 ⇄ 래더 변환, GX Works2 CSV
   ladder/layout.ts         트리 → 그리드 배치
   ladder/sim.ts            내장 스캔 시뮬레이터

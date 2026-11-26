@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 export interface ChatMsg { id: string; role: 'user' | 'agent' | 'system'; text: string; notes?: string[]; errors?: string[]; pending?: boolean }
 
@@ -25,9 +25,10 @@ interface Props {
   onCancel: () => void;
   onSettings: () => void;
   onClear: () => void;
+  banner?: ReactNode;
 }
 
-export default function ChatPanel({ messages, busy, progress, connLabel, online, onSend, onCancel, onSettings, onClear }: Props) {
+export default function ChatPanel({ banner, messages, busy, progress, connLabel, online, onSend, onCancel, onSettings, onClear }: Props) {
   const [text, setText] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages.length, busy]);
@@ -41,6 +42,7 @@ export default function ChatPanel({ messages, busy, progress, connLabel, online,
         <button className="icon" title="대화 지우기" onClick={onClear}>🗑</button>
         <button className="icon" title="설정" onClick={onSettings}>⚙</button>
       </div>
+      {banner}
       <div className="chat-scroll">
         {messages.length === 0 && (
           <div className="welcome">

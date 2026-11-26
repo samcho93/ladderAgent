@@ -16,6 +16,18 @@ const LS_SAMPLC = 'ladderAgent.samplcUrl';
 const LS_CONN = 'ladderAgent.connection';
 const LS_BRIDGE = 'ladderAgent.bridgeUrl';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:18787';
+const LS_BRIDGE_INSTALLED = 'ladderAgent.bridgeInstalled';
+const IS_WINDOWS = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+const DL_EXE = './download/LadderAgentBridge.exe';
+const DL_CJS = './download/ladderagent-bridge.cjs';
+/** 브리지 상태 확인 (Claude SDK 를 불러오지 않는 가벼운 fetch) */
+async function fetchBridgeHealth(url: string, ms: number): Promise<BridgeHealth> {
+  const r = await fetch(url.replace(/\/$/, '') + '/health', { signal: AbortSignal.timeout(ms) });
+  if (!r.ok) throw new Error(`브리지 응답 오류 (${r.status})`);
+  const j = await r.json();
+  if (j?.name !== 'ladderagent-bridge') throw new Error('LadderAgent 브리지가 아닙니다');
+  return j;
+}
 const CONN_LABEL: Record<Connection, string> = { api: 'Claude API', cli: 'Claude CLI', 'bridge-api': 'API(브리지)', offline: '오프라인' };
 
 const emptyProject = (): Project => ({ name: 'MAIN', cpu: 'Q03UDVCPU', io: [], rungs: [] });
@@ -68,6 +80,9 @@ export default function App() {
   const [bridgeUrl, setBridgeUrl] = useState(() => { try { return localStorage.getItem(LS_BRIDGE) || DEFAULT_BRIDGE_URL; } catch { return DEFAULT_BRIDGE_URL; } });
   const [cliSession, setCliSession] = useState<string | null>(() => load(LS_CHAT, { cli: null as string | null }).cli || null);
   const [health, setHealth] = useState<{ state: 'idle' | 'checking' | 'ok' | 'fail'; info?: BridgeHealth; error?: string }>({ state: 'idle' });
+  const [bridgeSt, setBridgeSt] = useState<{ state: 'unknown' | 'running' | 'missing'; info?: BridgeHealth }>({ state: 'unknown' });
+  const [bridgeWait, setBridgeWait] = useState<'' | 'install' | 'launch'>('');
+  const [bannerHidden, setBannerHidden] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
@@ -181,14 +196,93 @@ export default function App() {
   const checkBridge = async () => {
     setHealth({ state: 'checking' });
     try {
-      const { bridgeHealth } = await import('./agent/claude');
-      const info = await bridgeHealth(bridgeUrl, AbortSignal.timeout(90000));
-      setHealth({ state: 'ok', info });
+      const info = await fetchBridgeHealth(bridgeUrl, 90000);
+      setHealth({ state: 'ok', info }); setBridgeSt({ state: 'running', info });
     } catch (e: any) {
-      setHealth({ state: 'fail', error: e?.name === 'TimeoutError' ? '응답 시간 초과' : `연결 실패: ${bridgeUrl} 에서 브리지가 실행 중인지 확인하세요 (npm run bridge)` });
+      setHealth({ state: 'fail', error: e?.name === 'TimeoutError' ? '응답 시간 초과' : `연결 실패: ${bridgeUrl} 에서 브리지가 실행 중이 아닙니다` });
+      setBridgeSt({ state: 'missing' });
     }
   };
   useEffect(() => { if (showSettings && (conn === 'cli' || conn === 'bridge-api') && health.state === 'idle') checkBridge(); }, [showSettings, conn]); // eslint-disable-line
+
+  // ───────── 로컬 브리지 자동 감지 ─────────
+  //   사이트를 열면 브리지를 찾고, 있으면 (API 키가 없을 때) Claude CLI 로 자동 연결한다.
+  //   없으면 설치(다운로드) / 실행(ladderagent:// 링크) 배너를 보여 주고, 연결될 때까지 확인한다.
+  const connRef = useRef({ conn, apiKey }); connRef.current = { conn, apiKey };
+  const probeBridge = useCallback(async (autoSwitch: boolean): Promise<boolean> => {
+    try {
+      const info = await fetchBridgeHealth(bridgeUrl, 4000);
+      setBridgeSt({ state: 'running', info }); setHealth({ state: 'ok', info });
+      save(LS_BRIDGE_INSTALLED, '1');
+      const { conn: c, apiKey: k } = connRef.current;
+      if (autoSwitch && (c === 'offline' || (c === 'api' && !k))) {
+        const next: Connection | null = info.cli.available ? 'cli' : info.api.configured ? 'bridge-api' : null;
+        if (next) { setConn(next); save(LS_CONN, next); setToast(`로컬 브리지 연결됨 → ${CONN_LABEL[next]} 사용`); }
+      }
+      return true;
+    } catch {
+      setBridgeSt((s) => (s.state === 'running' ? { state: 'missing' } : { ...s, state: 'missing' }));
+      return false;
+    }
+  }, [bridgeUrl]);
+  useEffect(() => { probeBridge(true); }, [probeBridge]);
+  useEffect(() => {
+    if (!bridgeWait) return;
+    const t0 = Date.now();
+    const id = window.setInterval(async () => {
+      if (await probeBridge(true)) setBridgeWait('');
+      else if (Date.now() - t0 > 300000) setBridgeWait('');
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [bridgeWait, probeBridge]);
+  useEffect(() => {
+    const onFocus = () => { if (bridgeSt.state !== 'running') probeBridge(true); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [bridgeSt.state, probeBridge]);
+  const launchBridge = () => { setBridgeWait('launch'); window.location.href = 'ladderagent://start'; };
+  const stopBridge = async () => {
+    try { await fetch(bridgeUrl.replace(/\/$/, '') + '/shutdown', { method: 'POST' }); } catch { /* */ }
+    setBridgeSt({ state: 'missing' }); setHealth({ state: 'idle' }); setToast('브리지를 종료했습니다');
+  };
+  const uninstallBridge = () => {
+    if (!confirm('이 PC 에서 LadderAgent 브리지를 제거할까요? (자동 실행·링크 등록 해제, 실행 파일 삭제)')) return;
+    window.location.href = 'ladderagent://uninstall';
+    try { localStorage.removeItem(LS_BRIDGE_INSTALLED); } catch { /* */ }
+    setBridgeSt({ state: 'missing' }); setHealth({ state: 'idle' });
+  };
+  const usesBridge = conn === 'cli' || conn === 'bridge-api' || conn === 'offline' || (conn === 'api' && !apiKey);
+  const bridgeInstalled = (() => { try { return !!localStorage.getItem(LS_BRIDGE_INSTALLED); } catch { return false; } })();
+  const banner = bannerHidden || !usesBridge ? null
+    : bridgeWait ? (
+      <div className="bridge-banner wait">
+        <span className="spinner" /> 브리지 연결을 기다리는 중…
+        {bridgeWait === 'install' && <small>다운로드한 <b>LadderAgentBridge.exe</b> 를 실행하세요. "Windows의 PC 보호" 창이 뜨면 <b>추가 정보 → 실행</b>을 누릅니다.</small>}
+        {bridgeWait === 'launch' && <small>브라우저가 "LadderAgent Bridge 열기"를 물으면 허용하세요. (항상 허용을 체크하면 다음부터 묻지 않습니다)</small>}
+        <button className="link" onClick={() => setBridgeWait('')}>취소</button>
+      </div>
+    )
+    : bridgeSt.state === 'missing' ? (
+      <div className="bridge-banner">
+        <b>Claude CLI 로 래더를 만들려면 이 PC 에 LadderAgent 브리지가 필요합니다.</b>
+        <small>{bridgeInstalled ? '브리지가 실행 중이 아닙니다.' : '한 번 설치하면 Windows 를 켤 때 자동으로 실행되고, 사이트를 열면 바로 연결됩니다.'} Claude Code 가 설치·로그인되어 있어야 합니다.</small>
+        <div className="row">
+          {bridgeInstalled && <button className="primary" onClick={launchBridge}>▶ 브리지 실행</button>}
+          {IS_WINDOWS
+            ? <a className={'btn' + (bridgeInstalled ? '' : ' primary')} href={DL_EXE} download onClick={() => setBridgeWait('install')}>⬇ {bridgeInstalled ? '다시 설치' : '브리지 설치'} (Windows)</a>
+            : <a className="btn primary" href={DL_CJS} download onClick={() => setBridgeWait('install')}>⬇ 브리지 받기 (Node.js 필요)</a>}
+          <button className="link" onClick={() => setBannerHidden(true)}>닫기</button>
+        </div>
+        {!IS_WINDOWS && <small>받은 뒤 터미널에서 <code>node ladderagent-bridge.cjs</code> 를 실행하세요.</small>}
+      </div>
+    )
+    : bridgeSt.state === 'running' && bridgeSt.info && !bridgeSt.info.cli.available && conn === 'cli' ? (
+      <div className="bridge-banner">
+        <b>브리지는 실행 중이지만 이 PC 에서 Claude Code CLI 를 찾지 못했습니다.</b>
+        <small>PowerShell 에서 <code>irm https://claude.ai/install.ps1 | iex</code> 로 설치한 뒤 <code>claude</code> 를 실행해 로그인하세요.</small>
+        <div className="row"><button onClick={() => probeBridge(true)}>다시 확인</button><button className="link" onClick={() => setBannerHidden(true)}>닫기</button></div>
+      </div>
+    ) : null;
 
   // ───────── 시뮬레이션 ─────────
   useEffect(() => { simRef.current.rungs = project.rungs; }, [project.rungs]);
@@ -315,7 +409,7 @@ export default function App() {
       </header>
 
       <main className="cols">
-        <ChatPanel messages={messages} busy={busy} progress={progress} connLabel={conn === 'api' && !apiKey ? '오프라인' : CONN_LABEL[conn]} online={conn !== 'offline' && !(conn === 'api' && !apiKey)}
+        <ChatPanel banner={banner} messages={messages} busy={busy} progress={progress} connLabel={conn === 'api' && !apiKey ? '오프라인' : CONN_LABEL[conn]} online={conn !== 'offline' && !(conn === 'api' && !apiKey)}
           onSend={onSend} onCancel={() => abortRef.current?.abort()} onSettings={() => setShowSettings(true)}
           onClear={() => { setMessages([]); setApiHistory([]); setCliSession(null); }} />
 
@@ -389,12 +483,18 @@ export default function App() {
                 {health.state === 'checking' && <><span className="spinner" /> 브리지 확인 중…</>}
                 {health.state === 'fail' && <>✕ {health.error}</>}
                 {health.state === 'ok' && health.info && (<>
-                  ✓ 브리지 연결됨 · 모델 {health.info.model}<br />
+                  ✓ 브리지 연결됨{health.info.version ? ` v${health.info.version}` : ''}{health.info.installed ? ' (설치됨 · 자동 실행)' : ''} · 모델 {health.info.model}<br />
                   Claude CLI: {health.info.cli.available ? health.info.cli.version : '찾지 못함'}{conn === 'cli' && !health.info.cli.available && ' ⚠ claude 설치 또는 CLAUDE_BIN 지정 필요'}<br />
                   서버 API 자격 증명: {health.info.api.configured ? '있음' : '없음'}{conn === 'bridge-api' && !health.info.api.configured && ' ⚠ ANTHROPIC_API_KEY 설정 또는 ant auth login 필요'}
                 </>)}
               </div>
-              <p className="muted">브리지 실행: 이 저장소 폴더에서 <code>npm run bridge</code> · CLI 로그인은 <code>claude</code> 실행 후 <code>/login</code></p>
+              <div className="row wrap">
+                {health.state === 'ok'
+                  ? <><button onClick={stopBridge}>브리지 종료</button>{health.info?.installed && <button className="danger" onClick={uninstallBridge}>브리지 제거</button>}</>
+                  : <>{bridgeInstalled && <button className="primary" onClick={() => { launchBridge(); setShowSettings(false); }}>▶ 브리지 실행</button>}
+                      <a className="btn" href={IS_WINDOWS ? DL_EXE : DL_CJS} download onClick={() => { setBridgeWait('install'); setBannerHidden(false); setShowSettings(false); }}>⬇ 브리지 설치 파일 받기</a></>}
+              </div>
+              <p className="muted">설치 파일을 한 번 실행하면 Windows 시작 시 자동 실행됩니다. 개발 중에는 저장소 폴더에서 <code>npm run bridge</code> 로도 실행할 수 있습니다. CLI 로그인은 <code>claude</code> 실행 후 <code>/login</code>.</p>
             </>)}
             <label>SamPLC 시뮬레이터 주소</label>
             <input value={samplcUrl} onChange={(e) => { setSamplcUrl(e.target.value); save(LS_SAMPLC, e.target.value); }} />
