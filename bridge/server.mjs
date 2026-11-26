@@ -17,13 +17,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const BRIDGE_VERSION = '1.1.0';
+export const BRIDGE_VERSION = '1.2.0';
 const PORT = Number(process.env.PORT || 18787);
 const HOST = process.env.HOST || '127.0.0.1';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
 const ORIGINS = [
   /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/,
   /^https:\/\/samcho93\.github\.io$/,
+  /^https:\/\/((www|pay)\.)?irodmas\.com$/,                 // SamStudy 허브
+  /^https:\/\/samstudy-pay\.[a-z0-9-]+\.workers\.dev$/,
   ...(process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 ];
 const originOk = (o) => !!o && ORIGINS.some((r) => (typeof r === 'string' ? r === o : r.test(o)));

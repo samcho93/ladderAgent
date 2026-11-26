@@ -28,7 +28,13 @@ function contactOn(l: Leaf, m: Monitor | null): boolean {
 
 function ContactShape({ l }: { l: Leaf }) {
   const cx = CW / 2, cy = CH / 2;
-  if (l.kind === 'CMP') return (<g><line x1={0} y1={cy} x2={6} y2={cy} /><rect x={6} y={cy - 12} width={CW - 12} height={24} className="box" /><line x1={CW - 6} y1={cy} x2={CW} y2={cy} /></g>);
+  if (l.kind === 'CMP') {
+    const t = `${l.cmp} ${l.a} ${l.b}`;
+    return (<g><line x1={0} y1={cy} x2={4} y2={cy} />
+      <path d={`M11 ${cy - 12} L4 ${cy - 12} L4 ${cy + 12} L11 ${cy + 12} M${CW - 11} ${cy - 12} L${CW - 4} ${cy - 12} L${CW - 4} ${cy + 12} L${CW - 11} ${cy + 12}`} className="thick" fill="none" />
+      <line x1={CW - 4} y1={cy} x2={CW} y2={cy} />
+      <text x={cx} y={cy + 4} className="fn"><title>{t}</title>{t.length > 13 ? t.slice(0, 12) + '…' : t}</text></g>);
+  }
   if (l.kind === 'INV' || l.kind === 'MEP' || l.kind === 'MEF') return (<g><line x1={0} y1={cy} x2={CW} y2={cy} />{l.kind === 'INV' ? <line x1={cx - 8} y1={cy + 10} x2={cx + 8} y2={cy - 10} /> : <path d={l.kind === 'MEP' ? `M${cx} ${cy + 10} L${cx} ${cy - 10} M${cx - 5} ${cy - 4} L${cx} ${cy - 10} L${cx + 5} ${cy - 4}` : `M${cx} ${cy - 10} L${cx} ${cy + 10} M${cx - 5} ${cy + 4} L${cx} ${cy + 10} L${cx + 5} ${cy + 4}`} />}</g>);
   return (
     <g>
@@ -195,7 +201,7 @@ export default function LadderEditor({ rungs, io, monitor, onChange, selection, 
                           <rect x={0} y={0} width={CW} height={CH} className="hit" />
                           {on && <rect x={CW / 2 - 8} y={CH / 2 - 11} width={16} height={22} className="onfill" />}
                           <ContactShape l={l} />
-                          <text x={CW / 2} y={11} className="dev">{contactText(l)}</text>
+                          {l.kind !== 'CMP' && <text x={CW / 2} y={11} className="dev">{contactText(l)}</text>}
                           {nm && <text x={CW / 2} y={CH - 3} className="nm">{nm.length > 9 ? nm.slice(0, 8) + '…' : nm}</text>}
                         </g>
                       );
