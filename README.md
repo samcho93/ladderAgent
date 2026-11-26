@@ -19,7 +19,8 @@ GX Works2 로 가져갈 수 있는 형식으로 내보냅니다.
   **최대 2회 자동 수정**합니다.
 - 대화를 이어가며 수정할 수 있습니다: "정지 후 3초 뒤 램프 소등 추가", "X3 을 비상정지로 추가" 등. 현재 I/O 표와 프로그램이 매번 함께 전달됩니다.
 - 기본 I/O 는 SamPLC 기본 구성과 같은 **Q03UDVCPU + QX41(X0~X1F) + QY41P(Y20~Y3F)** 입니다. FX 계열을 지정하면 8진 주소를 씁니다.
-- API 키가 없으면 **규칙 기반 간이 생성기**(자기유지·지연 타이머·니모닉 직접 붙여넣기)로 동작합니다.
+- Claude 연결은 **Claude API(브라우저 키)**, **Claude CLI(로컬 브리지, 구독 로그인)**, **Claude API(로컬 브리지, 서버 키)** 중 선택합니다 (아래 [Claude 연결 방식](#claude-연결-방식)).
+- 연결이 없으면 **규칙 기반 간이 생성기**(자기유지·지연 타이머·니모닉 직접 붙여넣기)로 동작합니다.
 
 ### 2. 래더 편집기 (가운데)
 - GX Works 스타일 표시: 왼쪽/오른쪽 모선, a/b 접점, 상승/하강 펄스, 비교 접점, 코일, 응용 명령 박스, 디바이스 코멘트, 스텝 번호
@@ -55,16 +56,45 @@ npm run dev      # http://localhost:5173
 npm run build    # dist/ 정적 파일
 ```
 
-Claude API 키는 화면 왼쪽 위 ⚙ 설정에서 입력합니다. 키는 **이 브라우저의 localStorage 에만** 저장되고 Anthropic API 로만 직접 전송됩니다
-(`dangerouslyAllowBrowser` — 개인용 도구이므로 키를 공유 PC 에 저장하지 마세요).
+## Claude 연결 방식
+
+프롬프트 패널의 배지(또는 ⚙ 설정)에서 연결 방식을 고릅니다.
+
+| 방식 | 필요한 것 | 특징 |
+|---|---|---|
+| **Claude API (브라우저)** | Anthropic API 키 | 브라우저가 API 를 직접 호출. 생성 진행(글자 수) 실시간 표시. 키는 이 브라우저 localStorage 에만 저장 |
+| **Claude CLI (로컬 브리지)** | Claude Code CLI 설치 + 로그인, `npm run bridge` | 이 PC 의 `claude -p` 를 실행 → **Claude 구독 로그인 사용, API 키 불필요**. 대화는 CLI 세션(`--resume`)으로 이어짐 |
+| **Claude API (로컬 브리지)** | 브리지 PC 의 `ANTHROPIC_API_KEY` 또는 `ant auth login` | 키를 브라우저에 두지 않고 서버 쪽에서 API 호출 |
+| 오프라인 | 없음 | 규칙 기반 간이 생성 |
+
+### 로컬 브리지 실행
+
+```bash
+npm install
+npm run bridge                       # http://127.0.0.1:18787
+# 포트 변경: PORT=18788 npm run bridge   (앱 설정의 브리지 주소도 같이 변경)
+# CLI 경로 지정: CLAUDE_BIN=/path/to/claude npm run bridge
+# 서버 API 모드: ANTHROPIC_API_KEY=sk-ant-... npm run bridge
+```
+
+- 배포된 웹 앱(`https://samcho93.github.io/ladderAgent/`)에서도 로컬 브리지에 연결됩니다 (CORS + Private Network Access 허용).
+- 브리지는 `127.0.0.1` 에서만 열리고, 허용된 출처(localhost, samcho93.github.io, `ALLOWED_ORIGINS`)의 요청만 받습니다.
+- CLI 는 **도구 없이**(`--tools ""`), MCP·사용자 설정을 불러오지 않고(`--strict-mcp-config --setting-sources ""`), 전용 임시 폴더에서 실행되어 텍스트 생성만 합니다.
+- CLI 모드는 프로세스 시작 시간 때문에 요청당 수십 초~1분 정도 걸립니다.
+- 점검: 브리지 실행 후 `node bridge/test-cli.mts` (서버 API 모드는 `MODE=api node bridge/test-cli.mts`).
+
+> 브라우저 API 모드는 `dangerouslyAllowBrowser` 로 키를 브라우저에서 사용합니다. 개인용 도구이므로 공유 PC 에 키를 저장하지 마세요.
 
 ## 구조
 
 ```
 src/
   App.tsx                  화면 구성, 에이전트 흐름(생성 → 검증 → 자동 수정), 시뮬레이션 제어, 파일 입출력
-  agent/claude.ts          Claude API 호출 (구조화 출력 JSON 스키마, 시스템 프롬프트)
-  agent/rules.ts           API 키가 없을 때의 규칙 기반 생성기
+  agent/claude.ts          Claude API 호출 (구조화 출력 JSON 스키마, 시스템 프롬프트) + 로컬 브리지 클라이언트
+  agent/rules.ts           오프라인 규칙 기반 생성기
+bridge/
+  server.mjs               로컬 브리지 (Claude CLI `claude -p --json-schema` / 서버 쪽 Claude API)
+  test-cli.mts             브리지 점검 스크립트
   ladder/model.ts          래더 모델(직렬/병렬 트리 + 출력 분기), 니모닉 ⇄ 래더 변환, GX Works2 CSV
   ladder/layout.ts         트리 → 그리드 배치
   ladder/sim.ts            내장 스캔 시뮬레이터

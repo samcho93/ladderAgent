@@ -18,15 +18,16 @@ const EXAMPLES = [
 interface Props {
   messages: ChatMsg[];
   busy: boolean;
-  progress: number;
-  hasKey: boolean;
+  progress: string;
+  connLabel: string;
+  online: boolean;
   onSend: (text: string) => void;
   onCancel: () => void;
   onSettings: () => void;
   onClear: () => void;
 }
 
-export default function ChatPanel({ messages, busy, progress, hasKey, onSend, onCancel, onSettings, onClear }: Props) {
+export default function ChatPanel({ messages, busy, progress, connLabel, online, onSend, onCancel, onSettings, onClear }: Props) {
   const [text, setText] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages.length, busy]);
@@ -36,7 +37,7 @@ export default function ChatPanel({ messages, busy, progress, hasKey, onSend, on
     <div className="chat-panel">
       <div className="panel-head">
         <h2>프롬프트</h2>
-        <span className={'badge' + (hasKey ? ' ok' : '')} title={hasKey ? 'Claude Opus 5.5 사용' : 'API 키 없음: 규칙 기반 간이 생성'}>{hasKey ? 'Claude' : '오프라인'}</span>
+        <button className={'badge' + (online ? ' ok' : '')} title="연결 방식 (설정에서 변경)" onClick={onSettings}>{connLabel}</button>
         <button className="icon" title="대화 지우기" onClick={onClear}>🗑</button>
         <button className="icon" title="설정" onClick={onSettings}>⚙</button>
       </div>
@@ -57,7 +58,7 @@ export default function ChatPanel({ messages, busy, progress, hasKey, onSend, on
             </div>
           </div>
         ))}
-        {busy && <div className="msg agent"><div className="bubble pending"><span className="spinner" /> 래더를 설계하는 중… {progress > 0 && <span className="muted">({progress}자)</span>} <button className="link" onClick={onCancel}>취소</button></div></div>}
+        {busy && <div className="msg agent"><div className="bubble pending"><span className="spinner" /> 래더를 설계하는 중… {progress && <span className="muted">({progress})</span>} <button className="link" onClick={onCancel}>취소</button></div></div>}
         <div ref={endRef} />
       </div>
       <div className="chat-input">

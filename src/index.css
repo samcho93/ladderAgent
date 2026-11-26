@@ -164,3 +164,18 @@ td.state { width: 92px; text-align: center; }
   .center { min-height: 520px; }
   .brand small { display: none; }
 }
+
+.conn-list { display: flex; flex-direction: column; gap: 4px; }
+.modal label.conn { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.modal label.conn.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.conn span { display: flex; flex-direction: column; }
+.conn small { color: var(--muted); font-size: 11px; }
+.conn input { margin-top: 3px; }
+.modal .row { display: flex; gap: 6px; }
+.modal .row input { flex: 1; }
+.health { font-size: 12px; padding: 6px 8px; border-radius: 6px; background: var(--panel2); min-height: 20px; }
+.health.ok { color: var(--on); }
+.health.fail { color: var(--danger); }
+.health.idle { display: none; }
+.modal code { font-family: var(--mono); background: var(--panel2); padding: 0 4px; border-radius: 4px; }
+button.badge { cursor: pointer; }

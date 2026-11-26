@@ -8,7 +8,7 @@ import { parseIL } from '../ladder/model';
 const IO_RE = /\b([XY][0-9A-F]{1,3})\s*[:：=\-)]?\s*([^\n,;/()]{1,24})/gi;
 
 export function ruleAgent(prompt: string, current: { cpu: string; io: AgentResult['io']; il: string }): AgentResult {
-  const notes: string[] = ['API 키가 없어 규칙 기반 간이 생성기로 만들었습니다. 설정(⚙)에서 Claude API 키를 넣으면 복잡한 동작도 생성할 수 있습니다.'];
+  const notes: string[] = ['규칙 기반 간이 생성기로 만들었습니다. 설정(⚙)에서 Claude API 또는 Claude CLI 로 연결하면 복잡한 동작도 생성할 수 있습니다.'];
   // 1) 니모닉 직접 입력
   const ilLines = prompt.split(/\r?\n/).filter((l) => /^\s*(\d+\s+)?(LD|LDI|LDP|LDF|AND|ANI|OR|ORI|OUT|SET|RST|ANB|ORB|MPS|MRD|MPP|MOV|END|\*)/i.test(l));
   if (ilLines.length >= 2) {

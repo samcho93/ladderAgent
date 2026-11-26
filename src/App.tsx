@@ -5,7 +5,7 @@ import IOTable from './components/IOTable';
 import type { IOEntry, Project, Rung } from './ladder/model';
 import { parseIL, programToIL, programToGxCsv, commentsToGxCsv, usedDevices, uid, programSteps, validDevice } from './ladder/model';
 import { Simulator } from './ladder/sim';
-import type { ChatTurn, AgentResult } from './agent/claude';
+import type { ChatTurn, AgentResult, Connection, BridgeHealth } from './agent/claude';
 import { ruleAgent } from './agent/rules';
 import { SamPLCBridge, DEFAULT_SAMPLC_URL, samplcEmbedUrl, type SamPLCState } from './sim/samplc';
 
@@ -13,6 +13,10 @@ const LS_PROJECT = 'ladderAgent.project.v1';
 const LS_CHAT = 'ladderAgent.chat.v1';
 const LS_KEY = 'ladderAgent.apiKey';
 const LS_SAMPLC = 'ladderAgent.samplcUrl';
+const LS_CONN = 'ladderAgent.connection';
+const LS_BRIDGE = 'ladderAgent.bridgeUrl';
+const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:18787';
+const CONN_LABEL: Record<Connection, string> = { api: 'Claude API', cli: 'Claude CLI', 'bridge-api': 'API(브리지)', offline: '오프라인' };
 
 const emptyProject = (): Project => ({ name: 'MAIN', cpu: 'Q03UDVCPU', io: [], rungs: [] });
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
@@ -60,9 +64,13 @@ export default function App() {
   const [apiHistory, setApiHistory] = useState<ChatTurn[]>(() => load(LS_CHAT, { api: [] as ChatTurn[] }).api || []);
   const [apiKey, setApiKey] = useState(() => { try { return localStorage.getItem(LS_KEY) || ''; } catch { return ''; } });
   const [samplcUrl, setSamplcUrl] = useState(() => { try { return localStorage.getItem(LS_SAMPLC) || DEFAULT_SAMPLC_URL; } catch { return DEFAULT_SAMPLC_URL; } });
+  const [conn, setConn] = useState<Connection>(() => { try { return (localStorage.getItem(LS_CONN) as Connection) || (localStorage.getItem(LS_KEY) ? 'api' : 'offline'); } catch { return 'offline'; } });
+  const [bridgeUrl, setBridgeUrl] = useState(() => { try { return localStorage.getItem(LS_BRIDGE) || DEFAULT_BRIDGE_URL; } catch { return DEFAULT_BRIDGE_URL; } });
+  const [cliSession, setCliSession] = useState<string | null>(() => load(LS_CHAT, { cli: null as string | null }).cli || null);
+  const [health, setHealth] = useState<{ state: 'idle' | 'checking' | 'ok' | 'fail'; info?: BridgeHealth; error?: string }>({ state: 'idle' });
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
   const [tab, setTab] = useState<'ladder' | 'il' | 'samplc'>('ladder');
@@ -82,7 +90,7 @@ export default function App() {
   const [toast, setToast] = useState('');
 
   useEffect(() => { save(LS_PROJECT, project); }, [project]);
-  useEffect(() => { save(LS_CHAT, { messages: messages.filter((m) => !m.pending), api: apiHistory }); }, [messages, apiHistory]);
+  useEffect(() => { save(LS_CHAT, { messages: messages.filter((m) => !m.pending), api: apiHistory, cli: cliSession }); }, [messages, apiHistory, cliSession]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2600); return () => clearTimeout(t); }, [toast]);
 
   const commit = useCallback((next: Project, label: string) => {
@@ -119,41 +127,68 @@ export default function App() {
     const userMsg: ChatMsg = { id: uid('m'), role: 'user', text };
     setMessages((m) => [...m, userMsg]);
     const ctx = { cpu: project.cpu, io: project.io, il };
-    if (!apiKey) {
+    const offline = conn === 'offline' || (conn === 'api' && !apiKey);
+    if (offline) {
       const r = ruleAgent(text, ctx);
       const { rungs, issues } = checkProgram(r.program_il);
       applyResult(r, rungs);
       setMessages((m) => [...m, { id: uid('m'), role: 'agent', text: r.reply, notes: r.notes, errors: issues }]);
       return;
     }
-    setBusy(true); setProgress(0);
+    setBusy(true); setProgress('');
     const ac = new AbortController(); abortRef.current = ac;
+    const t0 = Date.now();
+    const tick = conn === 'api' ? 0 : window.setInterval(() => setProgress(`${Math.round((Date.now() - t0) / 1000)}초 경과`), 1000);
     let history = apiHistory;
+    let session = cliSession;
     // Claude SDK 는 처음 사용할 때 불러온다 (초기 로딩 경량화)
-    const { runAgent, buildUserMessage, describeApiError } = await import('./agent/claude');
+    const { runAgent, runViaBridge, buildUserMessage, describeApiError } = await import('./agent/claude');
     let message = buildUserMessage(text, ctx);
+    const call = async (msg: string): Promise<{ result: AgentResult; assistantContent?: any; sessionId?: string; costUsd?: number }> => {
+      if (conn === 'api') return runAgent({ apiKey, history, userMessage: msg, onProgress: (n) => setProgress(`${n}자`), signal: ac.signal });
+      return runViaBridge({ url: bridgeUrl, mode: conn === 'cli' ? 'cli' : 'api', history, userMessage: msg, sessionId: session, signal: ac.signal });
+    };
+    let cost = 0;
     try {
       for (let attempt = 0; ; attempt++) {
-        const { result, assistantContent } = await runAgent({ apiKey, history, userMessage: message, onProgress: setProgress, signal: ac.signal });
-        history = [...history, { role: 'user', content: message }, { role: 'assistant', content: assistantContent }];
+        const r = await call(message);
+        if (r.sessionId) session = r.sessionId;
+        if (r.costUsd) cost += r.costUsd;
+        if (r.assistantContent) history = [...history, { role: 'user', content: message }, { role: 'assistant', content: r.assistantContent }];
+        const { result } = r;
         const { rungs, issues } = checkProgram(result.program_il);
         if (issues.length && attempt < 2) {
           setMessages((m) => [...m, { id: uid('m'), role: 'system', text: `자동 검증에서 문제 ${issues.length}건을 발견해 에이전트에게 수정을 요청합니다.`, errors: issues }]);
-          message = `생성한 니모닉을 검사한 결과 다음 문제가 있습니다. 문제를 고친 전체 결과를 다시 출력하세요.\n${issues.map((s) => '- ' + s).join('\n')}`;
-          setProgress(0);
+          message = `생성한 니모닉을 검사한 결과 다음 문제가 있습니다. 문제를 고친 전체 결과를 다시 출력하세요.\n${issues.map((x) => '- ' + x).join('\n')}`;
+          if (conn === 'cli' && !session) message = buildUserMessage(text, ctx) + '\n\n' + message;
           continue;
         }
         applyResult(result, rungs);
-        setMessages((m) => [...m, { id: uid('m'), role: 'agent', text: result.reply, notes: result.notes, errors: issues }]);
+        const meta = conn === 'api' ? '' : `\n\n— ${CONN_LABEL[conn]} · ${Math.round((Date.now() - t0) / 1000)}초${cost ? ` · $${cost.toFixed(3)}` : ''}`;
+        setMessages((m) => [...m, { id: uid('m'), role: 'agent', text: result.reply + meta, notes: result.notes, errors: issues }]);
         break;
       }
       setApiHistory(history.slice(-24));
+      setCliSession(session);
     } catch (e) {
       setMessages((m) => [...m, { id: uid('m'), role: 'system', text: describeApiError(e) }]);
     } finally {
+      window.clearInterval(tick);
       setBusy(false); abortRef.current = null;
     }
   };
+
+  const checkBridge = async () => {
+    setHealth({ state: 'checking' });
+    try {
+      const { bridgeHealth } = await import('./agent/claude');
+      const info = await bridgeHealth(bridgeUrl, AbortSignal.timeout(90000));
+      setHealth({ state: 'ok', info });
+    } catch (e: any) {
+      setHealth({ state: 'fail', error: e?.name === 'TimeoutError' ? '응답 시간 초과' : `연결 실패: ${bridgeUrl} 에서 브리지가 실행 중인지 확인하세요 (npm run bridge)` });
+    }
+  };
+  useEffect(() => { if (showSettings && (conn === 'cli' || conn === 'bridge-api') && health.state === 'idle') checkBridge(); }, [showSettings, conn]); // eslint-disable-line
 
   // ───────── 시뮬레이션 ─────────
   useEffect(() => { simRef.current.rungs = project.rungs; }, [project.rungs]);
@@ -251,7 +286,7 @@ export default function App() {
         <div className="brand"><span className="logo">⏚</span> LadderAgent <small>MELSEC 래더 생성 에이전트</small></div>
         <input className="pname" value={project.name} onChange={(e) => setProject({ ...project, name: e.target.value })} title="프로그램 이름" />
         <div className="tb-group">
-          <button onClick={() => { if (confirm('새 프로젝트를 만들까요? (현재 내용은 실행 취소로 되돌릴 수 있습니다)')) { commit(emptyProject(), '새 프로젝트'); setMessages([]); setApiHistory([]); } }}>새로</button>
+          <button onClick={() => { if (confirm('새 프로젝트를 만들까요? (현재 내용은 실행 취소로 되돌릴 수 있습니다)')) { commit(emptyProject(), '새 프로젝트'); setMessages([]); setApiHistory([]); setCliSession(null); } }}>새로</button>
           <button onClick={() => fileRef.current?.click()}>열기</button>
           <input ref={fileRef} type="file" accept=".json,.txt,.il" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openFile(f); e.target.value = ''; }} />
           <button onClick={() => download(`${project.name || 'ladder'}.ladder.json`, JSON.stringify(project, null, 2), 'application/json')}>저장</button>
@@ -280,9 +315,9 @@ export default function App() {
       </header>
 
       <main className="cols">
-        <ChatPanel messages={messages} busy={busy} progress={progress} hasKey={!!apiKey}
+        <ChatPanel messages={messages} busy={busy} progress={progress} connLabel={conn === 'api' && !apiKey ? '오프라인' : CONN_LABEL[conn]} online={conn !== 'offline' && !(conn === 'api' && !apiKey)}
           onSend={onSend} onCancel={() => abortRef.current?.abort()} onSettings={() => setShowSettings(true)}
-          onClear={() => { setMessages([]); setApiHistory([]); }} />
+          onClear={() => { setMessages([]); setApiHistory([]); setCliSession(null); }} />
 
         <section className="center">
           <div className="tabs">
@@ -325,9 +360,42 @@ export default function App() {
         <div className="modal-bg" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>설정</h3>
-            <label>Claude API 키 <small className="muted">(이 브라우저에만 저장되며 Anthropic API 로만 전송됩니다)</small></label>
-            <input type="password" value={apiKey} placeholder="sk-ant-..." onChange={(e) => { setApiKey(e.target.value.trim()); save(LS_KEY, e.target.value.trim()); }} />
-            <p className="muted">키가 없으면 간단한 규칙 기반 생성기로 동작합니다. 모델: claude-opus-5-5</p>
+            <label>Claude 연결 방식</label>
+            <div className="conn-list">
+              {([
+                ['api', 'Claude API (브라우저)', 'API 키를 이 브라우저에 저장하고 Anthropic API 를 직접 호출합니다. 생성 중인 글자 수가 실시간으로 표시됩니다.'],
+                ['cli', 'Claude CLI (로컬 브리지)', '이 PC 에 설치된 Claude Code CLI(claude -p)를 사용합니다. Claude 구독 로그인을 그대로 쓰며 API 키가 필요 없습니다.'],
+                ['bridge-api', 'Claude API (로컬 브리지)', '브리지를 실행한 PC 의 ANTHROPIC_API_KEY 또는 ant 로그인으로 호출합니다. 브라우저에 키를 저장하지 않습니다.'],
+                ['offline', '오프라인 (규칙 기반)', '네트워크 없이 자기유지·지연 타이머 같은 간단한 회로만 생성합니다.'],
+              ] as [Connection, string, string][]).map(([k, t, d]) => (
+                <label key={k} className={'conn' + (conn === k ? ' on' : '')}>
+                  <input type="radio" name="conn" checked={conn === k} onChange={() => { setConn(k); save(LS_CONN, k); setHealth({ state: 'idle' }); }} />
+                  <span><b>{t}</b><small>{d}</small></span>
+                </label>
+              ))}
+            </div>
+            {conn === 'api' && (<>
+              <label>Claude API 키 <small className="muted">(이 브라우저에만 저장되며 Anthropic API 로만 전송됩니다)</small></label>
+              <input type="password" value={apiKey} placeholder="sk-ant-..." onChange={(e) => { setApiKey(e.target.value.trim()); save(LS_KEY, e.target.value.trim()); }} />
+              <p className="muted">키가 없으면 규칙 기반 생성기로 동작합니다. 모델: claude-opus-5-5</p>
+            </>)}
+            {(conn === 'cli' || conn === 'bridge-api') && (<>
+              <label>로컬 브리지 주소</label>
+              <div className="row">
+                <input value={bridgeUrl} onChange={(e) => { setBridgeUrl(e.target.value.trim()); save(LS_BRIDGE, e.target.value.trim()); setHealth({ state: 'idle' }); }} />
+                <button onClick={checkBridge}>연결 확인</button>
+              </div>
+              <div className={'health ' + health.state}>
+                {health.state === 'checking' && <><span className="spinner" /> 브리지 확인 중…</>}
+                {health.state === 'fail' && <>✕ {health.error}</>}
+                {health.state === 'ok' && health.info && (<>
+                  ✓ 브리지 연결됨 · 모델 {health.info.model}<br />
+                  Claude CLI: {health.info.cli.available ? health.info.cli.version : '찾지 못함'}{conn === 'cli' && !health.info.cli.available && ' ⚠ claude 설치 또는 CLAUDE_BIN 지정 필요'}<br />
+                  서버 API 자격 증명: {health.info.api.configured ? '있음' : '없음'}{conn === 'bridge-api' && !health.info.api.configured && ' ⚠ ANTHROPIC_API_KEY 설정 또는 ant auth login 필요'}
+                </>)}
+              </div>
+              <p className="muted">브리지 실행: 이 저장소 폴더에서 <code>npm run bridge</code> · CLI 로그인은 <code>claude</code> 실행 후 <code>/login</code></p>
+            </>)}
             <label>SamPLC 시뮬레이터 주소</label>
             <input value={samplcUrl} onChange={(e) => { setSamplcUrl(e.target.value); save(LS_SAMPLC, e.target.value); }} />
             <div className="row-end">

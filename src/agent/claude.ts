@@ -19,7 +19,7 @@ export const AgentResult = z.object({
 });
 export type AgentResult = z.infer<typeof AgentResult>;
 
-const SCHEMA = {
+export const SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['reply', 'cpu', 'io', 'program_il', 'notes'],
@@ -132,4 +132,41 @@ export function describeApiError(e: any): string {
   if (e instanceof Anthropic.APIError) return `API 오류 (${e.status}): ${e.message}`;
   if (e?.name === 'AbortError' || e instanceof Anthropic.APIUserAbortError) return '요청을 취소했습니다.';
   return String(e?.message || e);
+}
+
+// ─────────────────────────── 로컬 브리지 (Claude CLI / 서버 API 키) ───────────────────────────
+export type Connection = 'api' | 'cli' | 'bridge-api' | 'offline';
+export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:18787';
+
+export interface BridgeHealth { ok: boolean; model: string; cli: { available: boolean; version: string | null }; api: { configured: boolean } }
+
+export async function bridgeHealth(url: string, signal?: AbortSignal): Promise<BridgeHealth> {
+  const r = await fetch(url.replace(/\/$/, '') + '/health', { signal });
+  if (!r.ok) throw new Error(`브리지 응답 오류 (${r.status})`);
+  return r.json();
+}
+
+export async function runViaBridge(opts: {
+  url: string;
+  mode: 'cli' | 'api';
+  history: ChatTurn[];
+  userMessage: string;
+  sessionId?: string | null;
+  signal?: AbortSignal;
+}): Promise<{ result: AgentResult; assistantContent?: any; sessionId?: string; costUsd?: number }> {
+  const body = opts.mode === 'cli'
+    ? { mode: 'cli', system: SYSTEM_PROMPT, schema: SCHEMA, prompt: opts.userMessage, sessionId: opts.sessionId || undefined, effort: 'medium' }
+    : { mode: 'api', system: SYSTEM_PROMPT, schema: SCHEMA, messages: [...opts.history, { role: 'user', content: opts.userMessage }], effort: 'medium' };
+  let r: Response;
+  try {
+    r = await fetch(opts.url.replace(/\/$/, '') + '/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: opts.signal });
+  } catch (e: any) {
+    if (e?.name === 'AbortError') throw e;
+    throw new Error(`로컬 브리지(${opts.url})에 연결할 수 없습니다. 터미널에서 "npm run bridge" 를 실행했는지 확인하세요.`);
+  }
+  const j = await r.json().catch(() => ({ ok: false, error: `브리지 응답 오류 (${r.status})` }));
+  if (!j.ok) throw new Error(j.error || `브리지 오류 (${r.status})`);
+  const parsed = AgentResult.safeParse(j.data);
+  if (!parsed.success) throw new Error('에이전트 응답 형식 오류: ' + parsed.error.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', '));
+  return { result: parsed.data, assistantContent: j.assistantContent, sessionId: j.sessionId, costUsd: j.costUsd };
 }
