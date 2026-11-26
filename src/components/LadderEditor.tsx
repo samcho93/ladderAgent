@@ -207,8 +207,8 @@ export default function LadderEditor({ rungs, io, monitor, onChange, selection, 
                       const isSel = selection?.branch === branchId;
                       const nm = names.get(dev);
                       const tv = monitor && /^[TC]\d+$/.test(dev) ? monitor['#' + dev] : undefined;
-                      const text = isOut && coil.args.length === 1 ? dev : [coil.op, ...coil.args].join(' ');
-                      const isFn = !isOut || coil.args.length > 1;
+                      const text = isOut ? coil.args.join(' ') : [coil.op, ...coil.args].join(' ');
+                      const isFn = !isOut; // 응용명령(SET/RST/MOV …) 은 [ ], OUT(타이머·카운터 포함) 은 ( )
                       return (
                         <g key={branchId} transform={`translate(${x * CW},${y * CH})`} className={'cell coil' + (on ? ' on' : '') + (isSel ? ' sel' : '')}
                           onClick={(e) => { e.stopPropagation(); setSelection({ rung: r.id, branch: branchId }); }}>
@@ -216,9 +216,9 @@ export default function LadderEditor({ rungs, io, monitor, onChange, selection, 
                           {isFn ? (
                             <>
                               <line x1={0} y1={CH / 2} x2={4} y2={CH / 2} />
-                              <rect x={4} y={CH / 2 - 12} width={CW - 8} height={24} className={'box' + (on ? ' onbox' : '')} />
+                              <path d={`M11 ${CH / 2 - 12} L4 ${CH / 2 - 12} L4 ${CH / 2 + 12} L11 ${CH / 2 + 12} M${CW - 11} ${CH / 2 - 12} L${CW - 4} ${CH / 2 - 12} L${CW - 4} ${CH / 2 + 12} L${CW - 11} ${CH / 2 + 12}`} className="thick" fill="none" />
                               <line x1={CW - 4} y1={CH / 2} x2={CW} y2={CH / 2} />
-                              <text x={CW / 2} y={CH / 2 + 4} className="fn">{text.length > 13 ? text.slice(0, 12) + '…' : text}</text>
+                              <text x={CW / 2} y={CH / 2 + 4} className="fn"><title>{text}</title>{text.length > 13 ? text.slice(0, 12) + '…' : text}</text>
                             </>
                           ) : (
                             <>
