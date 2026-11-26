@@ -1,0 +1,135 @@
+// 프롬프트 → 래더 생성 에이전트 (Claude API, 브라우저에서 사용자 API 키로 직접 호출)
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import type { IOEntry } from '../ladder/model';
+
+export const MODEL = 'claude-opus-5-5';
+
+export const AgentResult = z.object({
+  reply: z.string(),
+  cpu: z.string(),
+  io: z.array(z.object({
+    addr: z.string(),
+    type: z.enum(['IN', 'OUT', 'M', 'T', 'C', 'D']),
+    name: z.string(),
+    comment: z.string(),
+  })),
+  program_il: z.string(),
+  notes: z.array(z.string()),
+});
+export type AgentResult = z.infer<typeof AgentResult>;
+
+const SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['reply', 'cpu', 'io', 'program_il', 'notes'],
+  properties: {
+    reply: { type: 'string', description: '사용자에게 보여줄 한국어 설명 (동작 원리, 회로별 요약)' },
+    cpu: { type: 'string', description: 'PLC CPU 기종 (예: Q03UDVCPU, FX5U-32M)' },
+    io: {
+      type: 'array',
+      description: '프로그램에서 사용하는 모든 디바이스의 할당표 (입력, 출력, 내부릴레이, 타이머, 카운터, 데이터레지스터)',
+      items: {
+        type: 'object', additionalProperties: false, required: ['addr', 'type', 'name', 'comment'],
+        properties: {
+          addr: { type: 'string', description: '디바이스 주소 (예: X0, Y20, M0, T0, C0, D0)' },
+          type: { type: 'string', enum: ['IN', 'OUT', 'M', 'T', 'C', 'D'] },
+          name: { type: 'string', description: '짧은 이름 (예: 시작 PB, 컨베이어 모터)' },
+          comment: { type: 'string', description: '상세 설명 (접점 종류 a/b, 설정값 등)' },
+        },
+      },
+    },
+    program_il: { type: 'string', description: 'MELSEC 니모닉(명령 리스트) 전체 프로그램. 한 줄에 명령 하나, 회로 설명은 "* 설명" 줄, 마지막은 END' },
+    notes: { type: 'array', items: { type: 'string' }, description: '가정한 내용, 주의 사항, 배선 시 확인할 점' },
+  },
+} as const;
+
+export const SYSTEM_PROMPT = `당신은 미쓰비시 MELSEC PLC(GX Works2/GX Works3) 래더 프로그램을 작성하는 전문 PLC 엔지니어 에이전트입니다.
+사용자가 입출력(I/O) 정보와 동작 조건을 한국어로 설명하면, 실제 장비에 적용 가능한 래더 프로그램을 MELSEC 니모닉(IL)으로 작성합니다.
+
+## 출력 규칙
+- 응답은 지정된 JSON 스키마로만 합니다. program_il 은 GX Works2 에 그대로 입력할 수 있는 명령 리스트입니다.
+- 한 줄에 명령 하나: "LD X0", "OUT T0 K30", "MOV K10 D0". 회로(런그)마다 바로 앞에 "* 회로 설명" 줄을 넣습니다. 마지막 줄은 END.
+- 사용 가능한 명령 (이 범위만 사용):
+  LD LDI LDP LDF AND ANI ANDP ANDF OR ORI ORP ORF ANB ORB MPS MRD MPP INV MEP MEF
+  비교 접점: LD= LD<> LD> LD< LD>= LD<= (AND=, OR= 등도 가능) 예) "LD= D0 K5"
+  출력: OUT SET RST PLS PLF ALT
+  타이머: OUT T0 K30 (100ms 단위 → K30 = 3초). 카운터: OUT C0 K5, 리셋은 RST C0.
+  응용: MOV(P) INC(P) DEC(P) +(P) -(P) *(P) /(P) ZRST FMOV
+- 하나의 런그 안에서 출력이 여러 개이고 각각 조건이 다르면 MPS/MRD/MPP 를 사용합니다. 조건 없는 동시 출력은 OUT 을 연달아 씁니다.
+- 같은 코일(OUT Y20 등)을 두 번 이상 OUT 하지 않습니다(이중 코일 금지). 여러 조건은 OR 로 묶거나 SET/RST 를 사용합니다.
+- 항상 조건으로 시작하는 회로만 사용하고, 무조건 실행은 "LD SM400" 을 씁니다. 최초 1스캔은 SM402.
+
+## 기본 I/O 할당 (사용자가 지정하지 않으면)
+- CPU: Q03UDVCPU, 입력 모듈 QX41 → X0~X1F, 출력 모듈 QY41P → Y20~Y3F (SamPLC 시뮬레이터 기본 구성과 동일)
+- 주소는 16진수 (X0~X9, XA~XF, X10...). FX 계열을 지정하면 8진수(X0~X7, X10...) 와 Y0~ 를 사용합니다.
+- 내부 릴레이 M0~, 타이머 T0~, 카운터 C0~, 데이터 D0~ 순서로 사용합니다.
+- 비상정지/정지 버튼은 실제 배선이 b접점(NC)이면 프로그램에서 LD X.. (a접점으로 읽음)으로 처리해야 하므로, 사용자가 명시하지 않으면 "정지 PB 는 a접점 입력으로 가정" 처럼 notes 에 가정을 밝힙니다.
+
+## 작성 원칙
+- 자기유지, 인터록, 순차 제어(스텝 M 릴레이 또는 SET/RST), 타이머/카운터를 정석대로 사용합니다.
+- 정역 운전 등은 상호 인터록을 반드시 넣습니다.
+- io 배열에는 프로그램에서 쓰는 모든 X, Y, M, T, C, D 를 빠짐없이 넣고, 이름은 짧게, comment 에 상세 설명을 씁니다.
+- 기존 프로그램이 주어지면 사용자의 요청에 맞게 수정한 "전체" 프로그램을 다시 출력합니다 (부분만 출력하지 않음). 요청과 무관한 기존 회로·I/O 는 유지합니다.
+- reply 에는 회로별 동작 설명과 시뮬레이터에서 테스트하는 방법(어떤 입력을 켜면 무엇이 동작하는지)을 간단히 씁니다.`;
+
+export interface ChatTurn { role: 'user' | 'assistant'; content: any }
+
+export function buildUserMessage(prompt: string, ctx: { cpu: string; io: IOEntry[]; il: string }): string {
+  const hasProgram = ctx.il.split('\n').some((l) => l.trim() && !/^END$/i.test(l.trim()));
+  const io = ctx.io.length ? ctx.io.map((e) => `${e.addr}\t${e.type}\t${e.name}\t${e.comment}`).join('\n') : '(없음)';
+  return `<현재_프로젝트>
+CPU: ${ctx.cpu}
+I/O 할당표:
+${io}
+현재 프로그램(니모닉):
+${hasProgram ? ctx.il : '(비어 있음)'}
+</현재_프로젝트>
+
+<요청>
+${prompt}
+</요청>`;
+}
+
+export async function runAgent(opts: {
+  apiKey: string;
+  history: ChatTurn[];
+  userMessage: string;
+  onProgress?: (chars: number) => void;
+  signal?: AbortSignal;
+}): Promise<{ result: AgentResult; assistantContent: any }> {
+  const client = new Anthropic({ apiKey: opts.apiKey, dangerouslyAllowBrowser: true });
+  const messages = [...opts.history.map((t) => ({ role: t.role, content: t.content })), { role: 'user' as const, content: opts.userMessage }];
+  const params: any = {
+    model: MODEL,
+    max_tokens: 64000,
+    system: SYSTEM_PROMPT,
+    thinking: { type: 'adaptive' },
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    messages,
+  };
+  const stream = client.beta.messages.stream(params, { signal: opts.signal });
+  let chars = 0;
+  stream.on('text', (t: string) => { chars += t.length; opts.onProgress?.(chars); });
+  const msg: any = await stream.finalMessage();
+  if (msg.stop_reason === 'refusal') throw new Error('요청이 거절되었습니다: ' + (msg.stop_details?.explanation || ''));
+  if (msg.stop_reason === 'max_tokens') throw new Error('응답이 너무 길어 중간에 잘렸습니다. 요청을 나누어 주세요.');
+  const text = msg.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');
+  let json: unknown;
+  try { json = JSON.parse(text); } catch { throw new Error('에이전트 응답(JSON)을 해석하지 못했습니다'); }
+  const parsed = AgentResult.safeParse(json);
+  if (!parsed.success) throw new Error('에이전트 응답 형식 오류: ' + parsed.error.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', '));
+  return { result: parsed.data, assistantContent: msg.content };
+}
+
+export function describeApiError(e: any): string {
+  if (e instanceof Anthropic.AuthenticationError) return 'API 키가 올바르지 않습니다 (401). 설정에서 키를 확인하세요.';
+  if (e instanceof Anthropic.PermissionDeniedError) return '이 API 키로는 모델에 접근할 수 없습니다 (403).';
+  if (e instanceof Anthropic.RateLimitError) return '요청 한도를 초과했습니다 (429). 잠시 후 다시 시도하세요.';
+  if (e instanceof Anthropic.APIConnectionError) return '네트워크 오류로 Claude API 에 연결하지 못했습니다.';
+  if (e instanceof Anthropic.APIError) return `API 오류 (${e.status}): ${e.message}`;
+  if (e?.name === 'AbortError' || e instanceof Anthropic.APIUserAbortError) return '요청을 취소했습니다.';
+  return String(e?.message || e);
+}
