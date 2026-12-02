@@ -13,11 +13,12 @@
 // 환경 변수: PORT, HOST, CLAUDE_BIN(claude 실행 파일 경로), ALLOWED_ORIGINS(쉼표 구분 추가 허용 출처), CLAUDE_MODEL
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
+import { spawnClaude, claudeInfoSync } from './samstudy-claude.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const BRIDGE_VERSION = '1.2.0';
+export const BRIDGE_VERSION = '1.3.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈(samstudy-claude)로
 const PORT = Number(process.env.PORT || 18787);
 const HOST = process.env.HOST || '127.0.0.1';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
@@ -53,34 +54,15 @@ if (IS_EXE) {
 const WORKDIR = path.join(os.tmpdir(), 'ladderagent-bridge');
 fs.mkdirSync(WORKDIR, { recursive: true });
 
-// ───────────────── Claude CLI 위치 찾기 ─────────────────
-function findClaude() {
-  if (process.env.CLAUDE_BIN) return process.env.CLAUDE_BIN;
-  const home = os.homedir();
-  if (!WIN) {
-    for (const c of [path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) if (fs.existsSync(c)) return c;
-    return 'claude';
-  }
-  // Windows: npm 전역 설치는 claude.cmd 셸 래퍼 → 실제 실행 파일(claude.exe)을 직접 실행해야 인자 이스케이프가 안전.
-  //   `where` 출력은 콘솔 코드페이지라 한글 사용자 경로가 깨질 수 있어 PATH 를 직접 탐색한다.
-  const npmExe = (dir) => path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
-  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  if (process.env.APPDATA) dirs.push(path.join(process.env.APPDATA, 'npm'));
-  dirs.push(path.join(home, '.local', 'bin'), path.join(home, '.claude', 'local'));
-  for (const d of dirs) {
-    for (const c of [path.join(d, 'claude.exe'), npmExe(d)]) { try { if (fs.existsSync(c)) return c; } catch { /* */ } }
-  }
-  return 'claude.exe';
-}
-
+// ───────────────── Claude CLI 연결 ─────────────────
+// SamStudy 공통 모듈 samstudy-claude (SamStudy 저장소 tools/samstudy-claude 의 사본):
+//   SamStudy 데스크톱 앱에서 켜면 앱의 Claude 게이트웨이로, 혼자(또는 LadderAgentBridge.exe 로) 켜면 이 PC 의 claude 를 같은 규칙으로 찾아 직접 실행
 // CLI 정보는 설치/로그인이 바뀔 수 있으므로 짧게만 캐시
 let cliCache = { at: 0, bin: '', version: null };
 function cliInfo() {
   if (Date.now() - cliCache.at < (cliCache.version ? 300000 : 15000)) return cliCache;
-  const bin = findClaude();
-  let version = null;
-  try { version = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 60000, windowsHide: true }).trim(); } catch { /* 없음 */ }
-  cliCache = { at: Date.now(), bin, version };
+  const i = claudeInfoSync();
+  cliCache = { at: Date.now(), bin: i.path || (i.via === 'samstudy' ? 'SamStudy 앱' : 'claude'), version: i.ok ? (i.version || '?') : null, via: i.via };
   return cliCache;
 }
 
@@ -97,7 +79,7 @@ function runCli({ system, schema, prompt, sessionId, effort = 'medium' }) {
       '--json-schema', JSON.stringify(schema),
     ];
     if (sessionId) args.push('--resume', sessionId);
-    const child = spawn(bin, args, { cwd: WORKDIR, windowsHide: true, env: { ...process.env } });
+    const child = spawnClaude(args, { cwd: WORKDIR, env: { ...process.env } });
     let out = '', err = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
