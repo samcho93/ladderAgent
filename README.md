@@ -66,7 +66,11 @@ SamPLC 주소는 설정(⚙)에서 바꿀 수 있습니다 (기본 `https://samc
 - **[GX Works2에서 열기]** (상단 버튼, 브리지 1.5.0 이상) — .gxw 를 만들어 `문서\LadderAgent\<이름>.gxw` 에 저장하고 GX Works2(`MELSOFT\GPPW2\GD2.exe` 또는 .gxw 연결 프로그램)로 엽니다. GX Works2 를 찾지 못하면 탐색기로 파일 위치를 보여 줍니다. 설치 위치가 다르면 브리지 환경 변수 `GXWORKS2_EXE` 로 지정하세요.
 - **GX Works2 프로젝트 (.gxw)** — 로컬 브리지(1.4.0 이상)가 [GXWorks Agent](https://github.com/Arienax/gxworks-agent)(AGPL-3.0)로 빈 템플릿 프로젝트의 MAIN 에 니모닉과 디바이스 코멘트를 써 넣습니다. GX Works2 에서 바로 열 수 있습니다.
   - 처음 한 번 GXWorks Agent MCP 패키지(약 371MB, GitHub 공식 릴리스 `v0.4.4-20261129`)를 `%LOCALAPPDATA%\LadderAgent\gxworks-agent` 에 내려받습니다(앱에서 확인 후 진행). LadderAgent 에 포함해 배포하지 않고 별도 프로그램으로 실행합니다.
-  - 템플릿이 있는 CPU: **Q03UDV**, FX3U/FX3UC. 다른 CPU 는 명령 리스트 CSV 를 쓰세요.
+  - 템플릿이 있는 CPU: **Q03UDV**, FX3U/FX3UC. 그 밖의 기종(브리지 1.7.0 이상):
+    1. **이 PC 에 GX Works2 가 있으면** GXWorks Agent 가 그 기종으로 새 프로젝트를 만들고(처음 한 번, 1~2분), 이후에는 그 기종 템플릿으로 재사용합니다 (`C:\LadderAgent\gx\templates\gen`).
+    2. **GX Works2 가 없거나 생성에 실패하면** 같은 계열 템플릿으로 만듭니다 — QCPU 유니버설(Q03UD 등)·LCPU → Q03UDV, FX3S/FX3G → FX3U.
+       GX Works2 에서 **[프로젝트] → [PLC 타입 변경]** 으로 원래 기종을 고르면 프로그램과 코멘트가 그대로 옮겨집니다.
+    3. 그 외(Q 베이직·하이퍼포먼스·프로세스·이중화, 구형 FX)는 GX Works2 가 있어야 하며, 없으면 명령 리스트 CSV 를 쓰세요.
   - GX Works2 가 없는 PC 에서도 파일은 만들어지지만 컴파일·코드 체크는 하지 않습니다. GX Works2 에서 열어 [변환/컴파일]로 확인하세요.
   - 작업 폴더는 `C:\LadderAgent\gx` 입니다 (GXWorks Agent 가 한글·긴 경로에서 실패해 짧은 영문 경로를 씀).
 - **GX Works2 명령 리스트 CSV** (UTF-16, 탭 구분) — GX Works2 `프로젝트 → 읽기 → CSV` 로 가져오기

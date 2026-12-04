@@ -20,7 +20,7 @@ import path from 'node:path';
 import { gxStatus, gxInstall, gxExport, gxOpen, findGxWorks2 } from './gxworks.mjs';
 import { startAutoUpdate, updateStatus, checkUpdate, applyUpdate } from './updater.mjs';
 
-export const BRIDGE_VERSION = '1.6.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈로 · 1.4.0: GX Works2 .gxw 내보내기 · 1.5.0: GX Works2 에서 열기 · 1.6.0: 자동 업데이트
+export const BRIDGE_VERSION = '1.7.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈로 · 1.4.0: GX Works2 .gxw 내보내기 · 1.5.0: GX Works2 에서 열기 · 1.6.0: 자동 업데이트 · 1.7.0: 템플릿 없는 기종 .gxw (같은 계열·GX Works2 새 프로젝트)
 const PORT = Number(process.env.PORT || 18787);
 const HOST = process.env.HOST || '127.0.0.1';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';

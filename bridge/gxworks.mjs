@@ -18,6 +18,15 @@ const TEMPLATES = [
   { re: /^Q03UDV/i, cpu: 'Q03UDV', file: 'projects/Q03UDV.gxw' },
   { re: /^FX3U/i, cpu: 'FX3U/FX3UC', file: 'projects/FX3U/FX3UC.gxw' },
 ];
+/** 템플릿이 없는 CPU 는 명령·디바이스 체계가 같은 계열 템플릿으로 만들고, GX Works2 에서 [PLC 타입 변경]하도록 안내한다 */
+const FAMILY = [
+  { re: /^Q\d+U/i, tpl: 'Q03UDV', label: 'QCPU 유니버설' },
+  { re: /^L\d/i, tpl: 'Q03UDV', label: 'LCPU (QnU 호환 명령)' },
+  { re: /^FX3(S|G)/i, tpl: 'FX3U/FX3UC', label: 'FX3 시리즈' },
+];
+/** LadderAgent(GX Works2 표기) → GXWorks Agent plc_model 이름 */
+const AGENT_MODEL = { 'Q02(H)': 'Q02/Q02H', 'FX0/FX0S': 'FX0S/FX0', 'FX2/FX2C': 'FXU/FX2C' };
+const agentModel = (cpu) => AGENT_MODEL[cpu] || cpu;
 
 // GXWorks Agent 는 작업 폴더에 한글이 있거나 상태 폴더 경로가 길면(260자) 실패한다 → 짧은 영문 경로를 쓴다
 function stateDir() {
@@ -39,6 +48,9 @@ export function gxStatus() {
     installed: fs.existsSync(EXE), version, tag: RELEASE_TAG, exe: EXE,
     installing: st.installing, phase: st.phase, received: st.received, total: st.total, error: st.error,
     cpus: TEMPLATES.map((t) => t.cpu),
+    // 1.7.0: 정확한 템플릿 외에 같은 계열 템플릿(PLC 타입 변경 안내), GX Works2 가 있으면 모든 기종 새 프로젝트
+    families: FAMILY.map((f) => ({ pattern: f.re.source, template: f.tpl, label: f.label })),
+    generated: (() => { try { return fs.readdirSync(path.join(stateDir(), 'templates', 'gen')).filter((f) => f.endsWith('.gxw')).map((f) => f.slice(0, -4)); } catch { return []; } })(),
     source: 'https://github.com/Arienax/gxworks-agent (AGPL-3.0)',
   };
 }
@@ -85,9 +97,7 @@ function removeLater(file, tries = 20) {
 removeLater(path.join(BASE, ASSET), 3);
 
 /** 패키지 안의 빈 래더 템플릿을 꺼낸다 */
-function templateFor(cpu) {
-  const t = TEMPLATES.find((x) => x.re.test(cpu || ''));
-  if (!t) throw new Error(`${cpu} 용 .gxw 템플릿이 없습니다. 지금은 ${TEMPLATES.map((x) => x.cpu).join(', ')} 만 지원합니다.`);
+function bundledTemplate(t) {
   const dir = path.join(stateDir(), 'templates');
   const file = path.join(dir, t.file);
   if (!fs.existsSync(file)) {
@@ -96,7 +106,58 @@ function templateFor(cpu) {
     execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', xz, '-C', dir], { windowsHide: true, stdio: 'ignore' });
     if (!fs.existsSync(file)) throw new Error('템플릿 .gxw 를 꺼내지 못했습니다');
   }
-  return { ...t, file };
+  return { cpu: t.cpu, file };
+}
+
+const genFile = (cpu) => path.join(stateDir(), 'templates', 'gen', String(cpu).replace(/[^A-Za-z0-9-]/g, '_') + '.gxw');
+
+/** GX Works2 가 있으면 GXWorks Agent 가 해당 CPU 로 새 프로젝트를 만들게 하고, 결과 .gxw 를 그 CPU 의 템플릿으로 보관한다.
+ *  (자리 표시용 회로 LD M1 / OUT M0 이 들어 있으며, 내보낼 때 END 외의 명령은 모두 지운다) */
+async function generateTemplate(cpu) {
+  const cwd = stateDir();
+  const s = new McpSession(cwd);
+  let projectId = null;
+  try {
+    await s.init();
+    const cp = await s.call('create_project', { name: 'ladderagent_' + String(cpu).replace(/[^A-Za-z0-9]/g, ''), plc_model: agentModel(cpu), target_mode: 'ladder', generation_mode: 'direct' });
+    projectId = cp.project?.id || cp.selected_project_id;
+    const ctx = await s.call('get_generation_context', { user_requirement: 'Direct generation: placeholder rung, contact M1 drives coil M0.', read_budget_tokens: 8000 });
+    const gctx = ctx?.document?.generation_context_id;
+    const ladder = { result: {
+      decisions: { candidates: [{ method: 'placeholder rung', tradeoff: 'none', instruction_choices: [{ opcode: 'LD', role: 'contact' }, { opcode: 'OUT', role: 'coil' }], decision_basis: [] }], selected: 0, rationale: 'blank project for LadderAgent' },
+      program: { r: [{ c: [], b: [{ i: ['M1'], o: ['OUT M0'] }] }], device_comments: [] },
+      open_items: [] } };
+    const r = await s.call('create_program_candidate', { ladder, workflow: 'direct_generation', ...(gctx ? { generation_context_id: gctx } : {}) }, 600000);
+    const gxw = (r.artifacts || []).find((a) => a.id === 'gxw' && a.available);
+    if (!gxw?.path || r.delivery?.actual_format !== 'gxw') throw new Error(r.delivery?.reason || 'GX Works2 로 새 프로젝트를 만들지 못했습니다');
+    const out = genFile(cpu);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.copyFileSync(gxw.path, out);
+    console.log(`[gxworks] ${cpu} 새 프로젝트 템플릿 생성: ${out}`);
+    return out;
+  } finally {
+    s.close();
+    await Promise.race([s.exited, new Promise((ok) => setTimeout(ok, 3000))]);
+    if (projectId) fs.rmSync(path.join(cwd, 'gxworks-agent', 'mcp-workspace', 'projects', projectId), { recursive: true, force: true });
+  }
+}
+
+/** 내보낼 때 쓸 기반 .gxw 를 고른다
+ *  1) 패키지 템플릿(정확한 기종) 2) 이전에 GX Works2 로 만든 기종 템플릿 3) GX Works2 가 있으면 지금 새로 만듦
+ *  4) 같은 계열 템플릿 (fallback — GX Works2 에서 PLC 타입 변경 필요) */
+async function baseFor(cpu) {
+  cpu = String(cpu || '').trim();
+  const t = TEMPLATES.find((x) => x.re.test(cpu));
+  if (t) return { ...bundledTemplate(t), source: 'template' };
+  if (fs.existsSync(genFile(cpu))) return { cpu, file: genFile(cpu), source: 'generated' };
+  let genError = null;
+  if (findGxWorks2()) {
+    try { return { cpu, file: await generateTemplate(cpu), source: 'generated' }; }
+    catch (e) { genError = String(e?.message || e); console.error('[gxworks] 새 프로젝트 생성 실패', e); }
+  }
+  const f = FAMILY.find((x) => x.re.test(cpu));
+  if (f) return { ...bundledTemplate(TEMPLATES.find((x) => x.cpu === f.tpl)), source: 'family', requested: cpu, family: f.label, genError };
+  throw new Error(`${cpu} 용 .gxw 를 만들 수 없습니다. ` + (genError ? `GX Works2 새 프로젝트 생성 실패: ${genError}` : `이 기종은 이 PC 에 GX Works2 가 설치되어 있어야 새 프로젝트로 만들 수 있습니다. (템플릿: ${TEMPLATES.map((x) => x.cpu).join(', ')} · 같은 계열: QCPU 유니버설, LCPU, FX3S/FX3G)`));
 }
 
 /** 표준 입출력 MCP 세션 (한 번의 내보내기 동안만 유지) */
@@ -129,8 +190,8 @@ class McpSession {
     await this.req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ladderagent-bridge', version: '1' } });
     this.p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   }
-  async call(name, args) {
-    const r = await this.req('tools/call', { name, arguments: args });
+  async call(name, args, timeoutMs) {
+    const r = await this.req('tools/call', { name, arguments: args }, timeoutMs);
     let sc = r?.structuredContent;
     if (!sc) { try { sc = JSON.parse(r?.content?.[0]?.text || '{}'); } catch { sc = {}; } }
     if (r?.isError || sc.ok === false) {
@@ -168,21 +229,31 @@ async function doExport({ il, comments, cpu }) {
   if (!fs.existsSync(EXE)) throw Object.assign(new Error('GXWorks Agent 가 설치되어 있지 않습니다'), { code: 'NOT_INSTALLED' });
   const records = ilToRecords(il);
   if (!records.length) throw new Error('내보낼 명령이 없습니다');
-  const tpl = templateFor(cpu);
+  const tpl = await baseFor(cpu);
   const cwd = stateDir();
   const s = new McpSession(cwd);
   const t0 = Date.now();
   let projectId = null;
   try {
     await s.init();
-    const imp = await s.call('import_gxw_project', { path: tpl.file, program: 'MAIN' });
+    let imp;
+    try { imp = await s.call('import_gxw_project', { path: tpl.file, program: 'MAIN' }); }
+    catch (e) { if (tpl.source !== 'generated') throw e; imp = await s.call('import_gxw_project', { path: tpl.file }); } // 생성 프로젝트는 프로그램 이름이 다를 수 있음
     projectId = imp.project_id;
     const ctx = await s.call('get_generation_context', { user_requirement: 'Insert the supplied LadderAgent program before END.', read_budget_tokens: 8000 });
     const net = ctx?.document?.current_model?.networks || [];
-    const end = net.flatMap((n) => n.raw_instructions || []).find((r) => r.op === 'END');
+    const raw = net.flatMap((n) => n.raw_instructions || []);
+    const end = raw.find((r) => r.op === 'END');
     const device_comments = {};
     for (const [a, c] of Object.entries(comments || {})) if (a && c) device_comments[a.toUpperCase()] = String(c).slice(0, 32);
-    const patch = { instruction_edits: [{ operation: 'insert_before', record_index: end ? end.record_index : 0, instructions: records }] };
+    // 기반 프로젝트에 있던 명령(생성 템플릿의 자리 표시 회로 등)은 지우고 END 앞에 새 프로그램을 넣는다
+    //   (생성 컨텍스트는 END 근처 네트워크만 돌려줄 수 있어 전체 목록은 read_gxw_source 로 읽는다)
+    let all = raw;
+    if (tpl.source === 'generated') {
+      try { const src = await s.call('read_gxw_source', {}); all = (src?.model?.networks || []).flatMap((n) => n.instructions || []); } catch (e) { console.error('[gxworks] read_gxw_source 실패', e); }
+    }
+    const dels = all.filter((r) => r.op && r.op !== 'END' && (r.kind || 'instruction') === 'instruction' && Number.isInteger(r.record_index)).map((r) => ({ operation: 'delete', record_index: r.record_index }));
+    const patch = { instruction_edits: [...dels, { operation: 'insert_before', record_index: end ? end.record_index : 0, instructions: records }] };
     if (Object.keys(device_comments).length) patch.device_comments = device_comments;
     const r = await s.call('patch_program', { save_policy: 'checked', patch });
     const gxw = (r.artifacts || []).find((a) => a.id === 'gxw' && a.available);
@@ -191,6 +262,7 @@ async function doExport({ il, comments, cpu }) {
     console.log(`[gxworks] ${tpl.cpu} .gxw ${records.length}명령 ${r.program_size?.steps ?? '?'}스텝 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     return {
       gxw: data.toString('base64'), size: data.length, cpu: tpl.cpu,
+      source: tpl.source, requested: tpl.requested || null, family: tpl.family || null, genError: tpl.genError || null,
       instructions: records.length, steps: r.program_size?.steps ?? null,
       native: r.validation || {}, comments: Object.keys(device_comments).length,
     };

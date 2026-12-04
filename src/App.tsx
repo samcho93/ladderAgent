@@ -310,8 +310,10 @@ export default function App() {
       if (confirm(`설치된 브리지(v${info.version || '?'})는 ${what}를 지원하지 않습니다. 새 브리지(${need} 이상)를 내려받을까요? 받은 파일을 실행하면 기존 브리지를 자동으로 교체합니다.`)) window.location.href = DL_EXE;
       return;
     }
-    if (!info.gxworks.cpus.some((c) => project.cpu.toUpperCase().startsWith(c.split('/')[0]))) {
-      alert(`${project.cpu} 용 .gxw 템플릿이 없습니다. 지금은 ${info.gxworks.cpus.join(', ')} 만 지원합니다. 다른 CPU 는 GX Works2 명령 리스트 CSV 로 내보내 주세요.`); return;
+    // 1.7.0 이상은 템플릿이 없는 기종도 브리지가 처리한다 (같은 계열 템플릿 또는 GX Works2 새 프로젝트)
+    const exact = info.gxworks.cpus.some((c) => project.cpu.toUpperCase().startsWith(c.split('/')[0]));
+    if (!exact && verLess(info.version, '1.7.0')) {
+      alert(`설치된 브리지(v${info.version})는 ${project.cpu} 용 .gxw 를 만들 수 없습니다 (템플릿: ${info.gxworks.cpus.join(', ')}). 브리지가 자동 업데이트되면 다시 시도하세요.`); return;
     }
     try {
       if (!info.gxworks.installed) {
@@ -326,21 +328,27 @@ export default function App() {
           setGxBusy(st.total ? `GXWorks Agent ${st.phase} ${Math.round((st.received / st.total) * 100)}% (${Math.round(st.received / 1048576)}/${Math.round(st.total / 1048576)}MB)` : `GXWorks Agent ${st.phase || '준비 중'}…`);
         }
       }
-      setGxBusy(mode === 'open' ? 'GX Works2 프로젝트를 만들어 여는 중… (20초 정도)' : 'GX Works2 프로젝트 만드는 중… (20초 정도)');
+      const slow = !exact && info.gxworks.gxworks2 ? ' — 처음 쓰는 기종은 GX Works2 로 새 프로젝트를 만드느라 1~2분 걸릴 수 있습니다' : ' (20초 정도)';
+      setGxBusy((mode === 'open' ? 'GX Works2 프로젝트를 만들어 여는 중…' : 'GX Works2 프로젝트 만드는 중…') + slow);
       const comments: Record<string, string> = {};
       for (const e of project.io) if (e.name || e.comment) comments[e.addr] = e.name || e.comment;
       const r = await fetch(base + (mode === 'open' ? '/gxworks/open' : '/gxworks/export'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ il, comments, cpu: project.cpu, name: project.name }) });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || `브리지 오류 (${r.status})`);
+      // 같은 계열 템플릿으로 만든 경우: GX Works2 에서 PLC 타입을 바꾸도록 안내
+      const typeNote = j.source === 'family' && j.requested
+        ? `${j.requested} 용 빈 프로젝트가 없어 같은 계열(${j.family}) ${j.cpu} 프로젝트로 만들었습니다.\nGX Works2 에서 [프로젝트] → [PLC 타입 변경] → ${j.requested} 를 선택하면 프로그램과 코멘트가 그대로 옮겨집니다.` + (j.genError ? `\n\n(GX Works2 새 프로젝트 생성 실패: ${j.genError})` : '')
+        : '';
       if (mode === 'open') {
-        if (j.opened === 'explorer') alert(`이 PC 에서 GX Works2 를 찾지 못해 파일 위치를 열었습니다.\n\n${j.path}\n\nGX Works2 가 설치되어 있다면 이 파일을 직접 열거나, 브리지 환경 변수 GXWORKS2_EXE 에 GD2.exe 경로를 지정하세요.`);
-        else setToast(`GX Works2 로 여는 중 — ${j.path}`);
+        if (j.opened === 'explorer') alert(`이 PC 에서 GX Works2 를 찾지 못해 파일 위치를 열었습니다.\n\n${j.path}\n\nGX Works2 가 설치되어 있다면 이 파일을 직접 열거나, 브리지 환경 변수 GXWORKS2_EXE 에 GD2.exe 경로를 지정하세요.` + (typeNote ? '\n\n' + typeNote : ''));
+        else { setToast(`GX Works2 로 여는 중 — ${j.path}`); if (typeNote) alert(typeNote); }
         return;
       }
       const bin = Uint8Array.from(atob(j.gxw), (c) => c.charCodeAt(0));
       download(`${project.name || 'ladder'}.gxw`, bin, 'application/octet-stream');
       const compiled = j.native?.gx_compile && j.native.gx_compile !== 'not_run';
-      setToast(`${project.name}.gxw 저장 — ${j.steps ?? '?'}스텝, 코멘트 ${j.comments}개${compiled ? '' : ' (GX Works2 컴파일 확인 안 함)'}`);
+      setToast(`${project.name}.gxw 저장 — ${j.cpu}, ${j.steps ?? '?'}스텝, 코멘트 ${j.comments}개${compiled ? '' : ' (GX Works2 컴파일 확인 안 함)'}`);
+      if (typeNote) alert(typeNote);
     } catch (e: any) {
       alert(what + ' 실패: ' + (e?.message || e));
     } finally { setGxBusy(''); }
