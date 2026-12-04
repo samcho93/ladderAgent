@@ -1,3 +1,4 @@
+import { ALL_CPUS, CPU_GROUPS } from '../ladder/cpus';
 import { useMemo } from 'react';
 import type { IOEntry, IOType } from '../ladder/model';
 import type { Monitor } from './LadderEditor';
@@ -41,9 +42,9 @@ export default function IOTable({ io, used, monitor, running, inputs, setInput, 
     <div className="io-panel">
       <div className="panel-head">
         <h2>I/O 할당표</h2>
-        <select value={cpu} onChange={(e) => setCpu(e.target.value)} title="PLC 기종">
-          {['Q03UDVCPU', 'Q04UDVCPU', 'Q06UDVCPU', 'L02SCPU', 'R04CPU', 'FX5U-32M', 'FX3U-32M'].map((c) => <option key={c}>{c}</option>)}
-          {!['Q03UDVCPU', 'Q04UDVCPU', 'Q06UDVCPU', 'L02SCPU', 'R04CPU', 'FX5U-32M', 'FX3U-32M'].includes(cpu) && <option>{cpu}</option>}
+        <select value={cpu} onChange={(e) => setCpu(e.target.value)} title="PLC 타입 (GX Works2: QCPU(Q모드) / LCPU / FXCPU)">
+          {!ALL_CPUS.includes(cpu) && <option value={cpu}>{cpu} (GX Works2 목록 외)</option>}
+          {CPU_GROUPS.map((g) => <optgroup key={g.label} label={g.label}>{g.types.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup>)}
         </select>
       </div>
       <div className="io-scroll">

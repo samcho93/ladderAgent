@@ -200,3 +200,49 @@ async function doExport({ il, comments, cpu }) {
     if (projectId) fs.rmSync(path.join(cwd, 'gxworks-agent', 'mcp-workspace', 'projects', projectId), { recursive: true, force: true });
   }
 }
+
+// ───────────────── GX Works2 에서 열기 ─────────────────
+/** GX Works2 실행 파일 (GD2.exe) 찾기: 환경 변수 → 흔한 설치 경로 */
+export function findGxWorks2() {
+  if (process.env.GXWORKS2_EXE && fs.existsSync(process.env.GXWORKS2_EXE)) return process.env.GXWORKS2_EXE;
+  const roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, 'C:\\Program Files (x86)', 'C:\\Program Files', 'D:\\Program Files (x86)', 'D:\\'].filter(Boolean);
+  for (const r of roots) {
+    for (const rel of [['MELSOFT', 'GPPW2', 'GD2.exe'], ['GPPW2', 'GD2.exe']]) {
+      const p = path.join(r, ...rel);
+      try { if (fs.existsSync(p)) return p; } catch { /* */ }
+    }
+  }
+  return null;
+}
+
+/** .gxw 연결 프로그램이 등록되어 있는지 */
+function gxwAssociated() {
+  try { execFileSync('reg', ['query', 'HKCR\\.gxw'], { windowsHide: true, stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+const safeName = (n) => (String(n || 'ladder').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 80) || 'ladder');
+
+/** .gxw 를 만들어 문서\LadderAgent 에 저장하고 GX Works2 로 연다 (없으면 탐색기로 파일 위치 표시) */
+export async function gxOpen({ il, comments, cpu, name }) {
+  const r = await gxExport({ il, comments, cpu });
+  const dir = path.join(os.homedir(), 'Documents', 'LadderAgent');
+  fs.mkdirSync(dir, { recursive: true });
+  const base = safeName(name);
+  let file = path.join(dir, `${base}.gxw`);
+  const data = Buffer.from(r.gxw, 'base64');
+  // 같은 이름 파일이 GX Works2 에서 열려 있으면 잠겨 있으므로 번호를 붙인다
+  for (let i = 2; ; i++) {
+    try { fs.writeFileSync(file, data); break; } catch (e) {
+      if (i > 50 || !['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) throw e;
+      file = path.join(dir, `${base}_${i}.gxw`);
+    }
+  }
+  const gx = findGxWorks2();
+  let opened = 'explorer';
+  if (gx) { spawn(gx, [file], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); opened = 'gxworks2'; }
+  else if (gxwAssociated()) { spawn('cmd.exe', ['/d', '/s', '/c', `start "" "${file}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref(); opened = 'association'; }
+  else spawn('explorer.exe', [`/select,${file}`], { detached: true, stdio: 'ignore' }).unref();
+  console.log(`[gxworks] 열기 ${file} → ${opened}`);
+  const { gxw, ...rest } = r;
+  return { ...rest, path: file, opened, gxworks2: gx };
+}

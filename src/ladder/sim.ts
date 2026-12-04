@@ -14,6 +14,8 @@ export class Simulator {
   errors: string[] = [];
 
   rungs: Rung[];
+  /** FXCPU 이면 M8000 대의 특수 릴레이를 흉내 낸다 */
+  fx = false;
   constructor(rungs: Rung[] = []) { this.rungs = rungs; }
 
   reset() {
@@ -29,6 +31,14 @@ export class Simulator {
     if (d === 'SM403') return !this.first;
     const clk: Record<string, number> = { SM409: 10, SM410: 100, SM411: 200, SM412: 1000, SM413: 2000 };
     if (clk[d]) return (this.clock % clk[d]) >= clk[d] / 2;
+    if (this.fx) { // FX 특수 릴레이
+      if (d === 'M8000') return true;
+      if (d === 'M8001') return false;
+      if (d === 'M8002') return this.first;
+      if (d === 'M8003') return !this.first;
+      const fc: Record<string, number> = { M8011: 10, M8012: 100, M8013: 1000, M8014: 60000 };
+      if (fc[d]) return (this.clock % fc[d]) >= fc[d] / 2;
+    }
     if (d.startsWith('X')) return !!this.inputs.get(d);
     return !!this.bits.get(d);
   }

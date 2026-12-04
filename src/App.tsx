@@ -4,6 +4,7 @@ import LadderEditor, { type Monitor, type Selection } from './components/LadderE
 import IOTable from './components/IOTable';
 import DevicePanel from './components/DevicePanel';
 import { autoDevices, normalizeDevices } from './sim/devices';
+import { DEFAULT_CPU, normalizeCpu, isFx } from './ladder/cpus';
 import type { IOEntry, Project, Rung } from './ladder/model';
 import { parseIL, programToIL, programToGxCsv, commentsToGxCsv, usedDevices, uid, programSteps, validDevice } from './ladder/model';
 import { Simulator } from './ladder/sim';
@@ -33,7 +34,7 @@ async function fetchBridgeHealth(url: string, ms: number): Promise<BridgeHealth>
 }
 const CONN_LABEL: Record<Connection, string> = { api: 'Claude API', cli: 'Claude CLI', 'bridge-api': 'API(브리지)', offline: '오프라인' };
 
-const emptyProject = (): Project => ({ name: 'MAIN', cpu: 'Q03UDVCPU', io: [], rungs: [] });
+const emptyProject = (): Project => ({ name: 'MAIN', cpu: DEFAULT_CPU, io: [], rungs: [] });
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); } catch { /* 저장 불가 */ } };
 
@@ -52,9 +53,14 @@ function utf16(text: string): Uint8Array<ArrayBuffer> {
 }
 
 /** 생성된 프로그램 정적 검사: 파싱 오류, 이중 코일, 잘못된 디바이스 */
-function checkProgram(il: string): { rungs: Rung[]; issues: string[] } {
+function checkProgram(il: string, cpu = ''): { rungs: Rung[]; issues: string[] } {
   const { rungs, errors } = parseIL(il);
   const issues = errors.map((e) => `${e.line}행: ${e.message}`);
+  if (isFx(cpu)) { // FX 의 X/Y 는 8진수, SM 디바이스 없음
+    const toks = il.split(/\r?\n/).filter((l) => !l.trim().startsWith('*')).flatMap((l) => l.trim().split(/\s+/).slice(1));
+    const bad = [...new Set(toks.map((t) => t.toUpperCase()).filter((t) => /^[XY][0-9A-F]+$/.test(t) ? !/^[XY][0-7]+$/.test(t) : /^SM\d+$/.test(t)))];
+    if (bad.length) issues.push(`${cpu} 에서 쓸 수 없는 디바이스: ${bad.join(', ')} (FX 의 X/Y 는 8진수, 특수 릴레이는 M8000 대)`);
+  }
   const outs = new Map<string, number>();
   for (const r of rungs) for (const b of r.outs) {
     if (b.out.op === 'OUT' && b.out.args[0]) outs.set(b.out.args[0], (outs.get(b.out.args[0]) || 0) + 1);
@@ -68,13 +74,13 @@ function checkProgram(il: string): { rungs: Rung[]; issues: string[] } {
 function samplcPlc(cpu: string) {
   const c = cpu.toUpperCase();
   if (c.startsWith('FX5U')) return { cpu: 'FX5U32', slots: [] };
-  if (c.startsWith('FX3U')) return { cpu: 'FX3U32', slots: [] };
-  const key = c.startsWith('Q06') ? 'Q06UDV' : c.startsWith('L02') ? 'L02S' : c.startsWith('R04') ? 'R04' : 'Q03UDV';
+  if (c.startsWith('FX')) return { cpu: 'FX3U32', slots: [] };          // SamPLC 의 FX 는 FX3U 로 시험
+  const key = /^Q(06|10|13|20|26|50|100|12|25)/.test(c) ? 'Q06UDV' : c.startsWith('L') ? 'L02S' : c.startsWith('R04') ? 'R04' : 'Q03UDV';
   return { cpu: key, base: 'Q38B', power: 'Q61P', slots: [{ module: 'QX41' }, { module: 'QY41P' }, { module: 'none' }, { module: 'none' }] };
 }
 
 export default function App() {
-  const [project, setProject] = useState<Project>(() => load(LS_PROJECT, emptyProject()));
+  const [project, setProject] = useState<Project>(() => { const p = load(LS_PROJECT, emptyProject()); return { ...p, cpu: normalizeCpu(p.cpu) }; });
   const [undo, setUndo] = useState<{ p: Project; label: string }[]>([]);
   const [redo, setRedo] = useState<{ p: Project; label: string }[]>([]);
   const [messages, setMessages] = useState<ChatMsg[]>(() => load(LS_CHAT, { messages: [] as ChatMsg[] }).messages);
@@ -144,7 +150,7 @@ export default function App() {
     const io: IOEntry[] = r.io.map((e) => ({ ...e, addr: e.addr.toUpperCase() }));
     // 시뮬레이션 패널: 에이전트가 구성한 기구, 없으면 I/O 이름으로 자동 구성
     const devices = r.devices && r.devices.length ? normalizeDevices(r.devices) : autoDevices(io);
-    commit({ ...project, cpu: r.cpu || project.cpu, io, rungs, devices }, '에이전트 생성');
+    commit({ ...project, cpu: normalizeCpu(r.cpu || project.cpu), io, rungs, devices }, '에이전트 생성');
     setResetKey((k) => k + 1);
     setSelection(null);
     if (running) simRef.current.rungs = rungs;
@@ -157,7 +163,7 @@ export default function App() {
     const offline = conn === 'offline' || (conn === 'api' && !apiKey);
     if (offline) {
       const r = ruleAgent(text, ctx);
-      const { rungs, issues } = checkProgram(r.program_il);
+      const { rungs, issues } = checkProgram(r.program_il, r.cpu || project.cpu);
       applyResult(r, rungs);
       setMessages((m) => [...m, { id: uid('m'), role: 'agent', text: r.reply, notes: r.notes, errors: issues }]);
       return;
@@ -183,7 +189,7 @@ export default function App() {
         if (r.costUsd) cost += r.costUsd;
         if (r.assistantContent) history = [...history, { role: 'user', content: message }, { role: 'assistant', content: r.assistantContent }];
         const { result } = r;
-        const { rungs, issues } = checkProgram(result.program_il);
+        const { rungs, issues } = checkProgram(result.program_il, result.cpu || project.cpu);
         if (issues.length && attempt < 2) {
           setMessages((m) => [...m, { id: uid('m'), role: 'system', text: `자동 검증에서 문제 ${issues.length}건을 발견해 에이전트에게 수정을 요청합니다.`, errors: issues }]);
           message = `생성한 니모닉을 검사한 결과 다음 문제가 있습니다. 문제를 고친 전체 결과를 다시 출력하세요.\n${issues.map((x) => '- ' + x).join('\n')}`;
@@ -252,16 +258,19 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [bridgeSt.state, probeBridge]);
-  /** GX Works2 프로젝트(.gxw) 내보내기 — 브리지가 GXWorks Agent 로 템플릿에 프로그램·코멘트를 써 넣는다 */
-  const exportGxw = async () => {
+  /** GX Works2 프로젝트(.gxw) — 브리지가 GXWorks Agent 로 템플릿에 프로그램·코멘트를 써 넣는다.
+   *  download: 브라우저로 내려받기 · open: 문서\LadderAgent 에 저장하고 GX Works2 로 열기 */
+  const exportGxw = async (mode: 'download' | 'open' = 'download') => {
+    const need = mode === 'open' ? '1.5.0' : '1.4.0';
+    const what = mode === 'open' ? 'GX Works2 에서 열기' : '.gxw 내보내기';
     if (gxBusy) return;
     const base = bridgeUrl.replace(/\/$/, '');
     let info: BridgeHealth;
     try { info = await fetchBridgeHealth(bridgeUrl, 4000); } catch {
       alert('GX Works2 프로젝트(.gxw)는 로컬 브리지가 만듭니다. 브리지를 설치하거나 실행한 뒤 다시 시도하세요.'); return;
     }
-    if (!info.gxworks || verLess(info.version, '1.4.0')) {
-      if (confirm(`설치된 브리지(v${info.version || '?'})는 .gxw 내보내기를 지원하지 않습니다. 새 브리지(1.4.0 이상)를 내려받을까요? 받은 파일을 실행하면 기존 브리지를 자동으로 교체합니다.`)) window.location.href = DL_EXE;
+    if (!info.gxworks || verLess(info.version, need)) {
+      if (confirm(`설치된 브리지(v${info.version || '?'})는 ${what}를 지원하지 않습니다. 새 브리지(${need} 이상)를 내려받을까요? 받은 파일을 실행하면 기존 브리지를 자동으로 교체합니다.`)) window.location.href = DL_EXE;
       return;
     }
     if (!info.gxworks.cpus.some((c) => project.cpu.toUpperCase().startsWith(c.split('/')[0]))) {
@@ -280,18 +289,23 @@ export default function App() {
           setGxBusy(st.total ? `GXWorks Agent ${st.phase} ${Math.round((st.received / st.total) * 100)}% (${Math.round(st.received / 1048576)}/${Math.round(st.total / 1048576)}MB)` : `GXWorks Agent ${st.phase || '준비 중'}…`);
         }
       }
-      setGxBusy('GX Works2 프로젝트 만드는 중… (20초 정도)');
+      setGxBusy(mode === 'open' ? 'GX Works2 프로젝트를 만들어 여는 중… (20초 정도)' : 'GX Works2 프로젝트 만드는 중… (20초 정도)');
       const comments: Record<string, string> = {};
       for (const e of project.io) if (e.name || e.comment) comments[e.addr] = e.name || e.comment;
-      const r = await fetch(base + '/gxworks/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ il, comments, cpu: project.cpu }) });
+      const r = await fetch(base + (mode === 'open' ? '/gxworks/open' : '/gxworks/export'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ il, comments, cpu: project.cpu, name: project.name }) });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || `브리지 오류 (${r.status})`);
+      if (mode === 'open') {
+        if (j.opened === 'explorer') alert(`이 PC 에서 GX Works2 를 찾지 못해 파일 위치를 열었습니다.\n\n${j.path}\n\nGX Works2 가 설치되어 있다면 이 파일을 직접 열거나, 브리지 환경 변수 GXWORKS2_EXE 에 GD2.exe 경로를 지정하세요.`);
+        else setToast(`GX Works2 로 여는 중 — ${j.path}`);
+        return;
+      }
       const bin = Uint8Array.from(atob(j.gxw), (c) => c.charCodeAt(0));
       download(`${project.name || 'ladder'}.gxw`, bin, 'application/octet-stream');
       const compiled = j.native?.gx_compile && j.native.gx_compile !== 'not_run';
       setToast(`${project.name}.gxw 저장 — ${j.steps ?? '?'}스텝, 코멘트 ${j.comments}개${compiled ? '' : ' (GX Works2 컴파일 확인 안 함)'}`);
     } catch (e: any) {
-      alert('.gxw 내보내기 실패: ' + (e?.message || e));
+      alert(what + ' 실패: ' + (e?.message || e));
     } finally { setGxBusy(''); }
   };
 
@@ -341,6 +355,7 @@ export default function App() {
 
   // ───────── 시뮬레이션 ─────────
   useEffect(() => { simRef.current.rungs = project.rungs; }, [project.rungs]);
+  useEffect(() => { simRef.current.fx = isFx(project.cpu); }, [project.cpu]);
 
   useEffect(() => {
     if (!running || engine !== 'builtin') return;
@@ -438,7 +453,7 @@ export default function App() {
         if (/\.json$/i.test(f.name)) {
           const p = JSON.parse(text) as Project;
           if (!Array.isArray(p.rungs)) throw new Error('형식 오류');
-          commit({ ...emptyProject(), ...p }, '파일 열기');
+          commit({ ...emptyProject(), ...p, cpu: normalizeCpu(p.cpu) }, '파일 열기');
         } else {
           const { rungs, errors } = parseIL(text);
           if (errors.length) setToast(`니모닉 오류 ${errors.length}건: ${errors[0].line}행 ${errors[0].message}`);
@@ -461,10 +476,11 @@ export default function App() {
           <button onClick={() => fileRef.current?.click()}>열기</button>
           <input ref={fileRef} type="file" accept=".json,.txt,.il" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openFile(f); e.target.value = ''; }} />
           <button onClick={() => download(`${project.name || 'ladder'}.ladder.json`, JSON.stringify(project, null, 2), 'application/json')}>저장</button>
+          <button onClick={() => exportGxw('open')} disabled={!!gxBusy || !project.rungs.length} title="로컬 브리지가 .gxw 를 만들어 문서\LadderAgent 에 저장하고 GX Works2 로 엽니다">GX Works2에서 열기</button>
           <div className="dropdown">
             <button>내보내기 ▾</button>
             <div className="menu">
-              <button onClick={exportGxw} disabled={!!gxBusy} title="로컬 브리지 + GXWorks Agent 로 GX Works2 프로젝트 파일을 만듭니다">GX Works2 프로젝트 (.gxw)</button>
+              <button onClick={() => exportGxw('download')} disabled={!!gxBusy} title="로컬 브리지 + GXWorks Agent 로 GX Works2 프로젝트 파일을 만듭니다">GX Works2 프로젝트 (.gxw)</button>
               <button onClick={() => download(`${project.name}.csv`, utf16(programToGxCsv(project)), 'text/csv')}>GX Works2 명령 리스트 CSV</button>
               <button onClick={() => download(`${project.name}_comment.csv`, utf16(commentsToGxCsv(project.io)), 'text/csv')}>GX Works2 디바이스 코멘트 CSV</button>
               <button onClick={() => download(`${project.name}.txt`, il)}>니모닉 텍스트 (.txt)</button>
@@ -507,7 +523,7 @@ export default function App() {
             <div className="il-bar">
               <span className="muted">GX Works2 니모닉 형식. 직접 수정 후 [래더로 변환]을 누르세요. "* 설명" 줄은 회로 설명이 됩니다.</span>
               <button onClick={() => { setIlText(il); setIlErr([]); }}>되돌리기</button>
-              <button className="primary" onClick={() => { const { rungs, issues } = checkProgram(ilText); setIlErr(issues); if (!parseIL(ilText).errors.length) { commit({ ...project, rungs }, '니모닉 편집'); setToast('래더로 변환했습니다'); } }}>래더로 변환</button>
+              <button className="primary" onClick={() => { const { rungs, issues } = checkProgram(ilText, project.cpu); setIlErr(issues); if (!parseIL(ilText).errors.length) { commit({ ...project, rungs }, '니모닉 편집'); setToast('래더로 변환했습니다'); } }}>래더로 변환</button>
             </div>
             <textarea className="mono il-edit" spellCheck={false} value={ilText} onChange={(e) => setIlText(e.target.value)} />
             {ilErr.length > 0 && <pre className="err">{ilErr.join('\n')}</pre>}

@@ -17,9 +17,9 @@ import { spawnClaude, claudeInfoSync } from './samstudy-claude.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { gxStatus, gxInstall, gxExport } from './gxworks.mjs';
+import { gxStatus, gxInstall, gxExport, gxOpen, findGxWorks2 } from './gxworks.mjs';
 
-export const BRIDGE_VERSION = '1.4.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈로 · 1.4.0: GX Works2 .gxw 내보내기
+export const BRIDGE_VERSION = '1.5.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈로 · 1.4.0: GX Works2 .gxw 내보내기 · 1.5.0: GX Works2 에서 열기
 const PORT = Number(process.env.PORT || 18787);
 const HOST = process.env.HOST || '127.0.0.1';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
@@ -214,7 +214,7 @@ function health() {
     installed: IS_EXE && isInstalledCopy(),
     cli: { available: !!c.version, version: c.version, bin: c.bin },
     api: { configured: apiConfigured() },
-    gxworks: (({ installed, version, cpus }) => ({ installed, version, cpus }))(gxStatus()),
+    gxworks: { ...(({ installed, version, cpus }) => ({ installed, version, cpus }))(gxStatus()), gxworks2: findGxWorks2() },
   };
 }
 
@@ -265,6 +265,13 @@ const server = http.createServer(async (req, res) => {
     // GX Works2 프로젝트(.gxw) 내보내기 (GXWorks Agent)
     if (req.method === 'GET' && req.url === '/gxworks/status') return send(200, { ok: true, ...gxStatus() });
     if (req.method === 'POST' && req.url === '/gxworks/install') return send(200, { ok: true, ...gxInstall() });
+    if (req.method === 'POST' && req.url === '/gxworks/open') {
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') return send(415, { ok: false, error: 'application/json 만 허용' });
+      const body = await readBody(req);
+      if (typeof body.il !== 'string') return send(400, { ok: false, error: 'il 이 필요합니다' });
+      try { return send(200, { ok: true, ...(await gxOpen({ il: body.il, comments: body.comments, cpu: body.cpu, name: body.name })) }); }
+      catch (e) { return send(e.code === 'NOT_INSTALLED' ? 409 : 500, { ok: false, code: e.code, error: String(e?.message || e) }); }
+    }
     if (req.method === 'POST' && req.url === '/gxworks/export') {
       if (req.headers['content-type']?.split(';')[0] !== 'application/json') return send(415, { ok: false, error: 'application/json 만 허용' });
       const body = await readBody(req);

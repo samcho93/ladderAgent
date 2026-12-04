@@ -32,7 +32,7 @@ export const SCHEMA = {
   required: ['reply', 'cpu', 'io', 'program_il', 'devices', 'notes'],
   properties: {
     reply: { type: 'string', description: '사용자에게 보여줄 한국어 설명 (동작 원리, 회로별 요약)' },
-    cpu: { type: 'string', description: 'PLC CPU 기종 (예: Q03UDVCPU, FX5U-32M)' },
+    cpu: { type: 'string', description: 'GX Works2 PLC 타입 이름. 사용자가 바꾸라고 하지 않으면 현재 CPU 를 그대로 (예: Q03UDV, Q06UDEH, L02S, FX3U/FX3UC)' },
     io: {
       type: 'array',
       description: '프로그램에서 사용하는 모든 디바이스의 할당표 (입력, 출력, 내부릴레이, 타이머, 카운터, 데이터레지스터)',
@@ -85,11 +85,13 @@ export const SYSTEM_PROMPT = `당신은 미쓰비시 MELSEC PLC(GX Works2/GX Wor
   응용: MOV(P) INC(P) DEC(P) +(P) -(P) *(P) /(P) ZRST FMOV
 - 하나의 런그 안에서 출력이 여러 개이고 각각 조건이 다르면 MPS/MRD/MPP 를 사용합니다. 조건 없는 동시 출력은 OUT 을 연달아 씁니다.
 - 같은 코일(OUT Y20 등)을 두 번 이상 OUT 하지 않습니다(이중 코일 금지). 여러 조건은 OR 로 묶거나 SET/RST 를 사용합니다.
-- 항상 조건으로 시작하는 회로만 사용하고, 무조건 실행은 "LD SM400" 을 씁니다. 최초 1스캔은 SM402.
+- 항상 조건으로 시작하는 회로만 사용하고, 무조건 실행은 "LD SM400" 을 씁니다. 최초 1스캔은 SM402. (FXCPU 는 SM 이 없으므로 M8000 상시 ON, M8002 최초 1스캔, M8013 1초 클록)
 
 ## 기본 I/O 할당 (사용자가 지정하지 않으면)
-- CPU: Q03UDVCPU, 입력 모듈 QX41 → X0~X1F, 출력 모듈 QY41P → Y20~Y3F (SamPLC 시뮬레이터 기본 구성과 동일)
-- 주소는 16진수 (X0~X9, XA~XF, X10...). FX 계열을 지정하면 8진수(X0~X7, X10...) 와 Y0~ 를 사용합니다.
+- CPU 는 사용자 메시지의 "CPU:" (GX Works2 PLC 타입: QCPU(Q모드)/LCPU/FXCPU). 결과의 cpu 에도 같은 이름을 씁니다.
+- QCPU·LCPU: 입력 모듈 QX41 → X0~X1F, 출력 모듈 QY41P → Y20~Y3F (SamPLC 시뮬레이터 기본 구성과 동일). 주소는 16진수 (X0~X9, XA~XF, X10...).
+- FXCPU (FX3U/FX3UC, FX3G 등): 본체 I/O 를 쓰므로 입력 X0~, 출력 Y0~ 이고 주소는 8진수(X0~X7, X10~X17 … X8·X9 없음). 타이머 T0~T199 는 100ms, 특수 릴레이는 M8000 대.
+- 기종에 없는 명령·디바이스를 쓰지 않습니다 (예: 구형 FX 는 LDP/LDF·PLS 외 일부 응용 명령 제한).
 - 내부 릴레이 M0~, 타이머 T0~, 카운터 C0~, 데이터 D0~ 순서로 사용합니다.
 - 비상정지/정지 버튼은 실제 배선이 b접점(NC)이면 프로그램에서 LD X.. (a접점으로 읽음)으로 처리해야 하므로, 사용자가 명시하지 않으면 "정지 PB 는 a접점 입력으로 가정" 처럼 notes 에 가정을 밝힙니다.
 
@@ -169,7 +171,7 @@ export function describeApiError(e: any): string {
 export type Connection = 'api' | 'cli' | 'bridge-api' | 'offline';
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:18787';
 
-export interface BridgeHealth { ok: boolean; version?: string; installed?: boolean; platform?: string; model: string; cli: { available: boolean; version: string | null }; api: { configured: boolean }; gxworks?: { installed: boolean; version: string | null; cpus: string[] } }
+export interface BridgeHealth { ok: boolean; version?: string; installed?: boolean; platform?: string; model: string; cli: { available: boolean; version: string | null }; api: { configured: boolean }; gxworks?: { installed: boolean; version: string | null; cpus: string[]; gxworks2?: string | null } }
 
 export async function bridgeHealth(url: string, signal?: AbortSignal): Promise<BridgeHealth> {
   const r = await fetch(url.replace(/\/$/, '') + '/health', { signal });
