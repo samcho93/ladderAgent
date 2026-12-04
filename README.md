@@ -62,6 +62,11 @@ GX Works2 로 가져갈 수 있는 형식으로 내보냅니다.
 SamPLC 주소는 설정(⚙)에서 바꿀 수 있습니다 (기본 `https://samcho93.github.io/samPLC/`).
 
 ### 6. 미쓰비시 PLC 적용 (내보내기)
+- **GX Works2 프로젝트 (.gxw)** — 로컬 브리지(1.4.0 이상)가 [GXWorks Agent](https://github.com/Arienax/gxworks-agent)(AGPL-3.0)로 빈 템플릿 프로젝트의 MAIN 에 니모닉과 디바이스 코멘트를 써 넣습니다. GX Works2 에서 바로 열 수 있습니다.
+  - 처음 한 번 GXWorks Agent MCP 패키지(약 371MB, GitHub 공식 릴리스 `v0.4.4-20261129`)를 `%LOCALAPPDATA%\LadderAgent\gxworks-agent` 에 내려받습니다(앱에서 확인 후 진행). LadderAgent 에 포함해 배포하지 않고 별도 프로그램으로 실행합니다.
+  - 템플릿이 있는 CPU: **Q03UDV**, FX3U/FX3UC. 다른 CPU 는 명령 리스트 CSV 를 쓰세요.
+  - GX Works2 가 없는 PC 에서도 파일은 만들어지지만 컴파일·코드 체크는 하지 않습니다. GX Works2 에서 열어 [변환/컴파일]로 확인하세요.
+  - 작업 폴더는 `C:\LadderAgent\gx` 입니다 (GXWorks Agent 가 한글·긴 경로에서 실패해 짧은 영문 경로를 씀).
 - **GX Works2 명령 리스트 CSV** (UTF-16, 탭 구분) — GX Works2 `프로젝트 → 읽기 → CSV` 로 가져오기
 - **GX Works2 디바이스 코멘트 CSV**
 - 니모닉 텍스트(.txt), I/O 할당표 CSV(엑셀), 프로젝트 저장/열기(`*.ladder.json`)

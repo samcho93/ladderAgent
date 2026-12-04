@@ -43,6 +43,8 @@ function download(name: string, data: BlobPart, type = 'text/plain;charset=utf-8
   a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+const verLess = (a: string | undefined, b: string) => { const x = (a || '0').split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
+
 function utf16(text: string): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(2 + text.length * 2); buf[0] = 0xff; buf[1] = 0xfe;
   for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); buf[2 + i * 2] = c & 0xff; buf[3 + i * 2] = c >> 8; }
@@ -109,6 +111,7 @@ export default function App() {
   const [syncState, setSyncState] = useState<'' | 'pending' | 'syncing' | 'done' | 'error'>('');
   const [samplcInfo, setSamplcInfo] = useState('');
   const [toast, setToast] = useState('');
+  const [gxBusy, setGxBusy] = useState('');
 
   useEffect(() => { save(LS_PROJECT, project); }, [project]);
   useEffect(() => { save(LS_CHAT, { messages: messages.filter((m) => !m.pending), api: apiHistory, cli: cliSession }); }, [messages, apiHistory, cliSession]);
@@ -249,6 +252,49 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [bridgeSt.state, probeBridge]);
+  /** GX Works2 프로젝트(.gxw) 내보내기 — 브리지가 GXWorks Agent 로 템플릿에 프로그램·코멘트를 써 넣는다 */
+  const exportGxw = async () => {
+    if (gxBusy) return;
+    const base = bridgeUrl.replace(/\/$/, '');
+    let info: BridgeHealth;
+    try { info = await fetchBridgeHealth(bridgeUrl, 4000); } catch {
+      alert('GX Works2 프로젝트(.gxw)는 로컬 브리지가 만듭니다. 브리지를 설치하거나 실행한 뒤 다시 시도하세요.'); return;
+    }
+    if (!info.gxworks || verLess(info.version, '1.4.0')) {
+      if (confirm(`설치된 브리지(v${info.version || '?'})는 .gxw 내보내기를 지원하지 않습니다. 새 브리지(1.4.0 이상)를 내려받을까요? 받은 파일을 실행하면 기존 브리지를 자동으로 교체합니다.`)) window.location.href = DL_EXE;
+      return;
+    }
+    if (!info.gxworks.cpus.some((c) => project.cpu.toUpperCase().startsWith(c.split('/')[0]))) {
+      alert(`${project.cpu} 용 .gxw 템플릿이 없습니다. 지금은 ${info.gxworks.cpus.join(', ')} 만 지원합니다. 다른 CPU 는 GX Works2 명령 리스트 CSV 로 내보내 주세요.`); return;
+    }
+    try {
+      if (!info.gxworks.installed) {
+        if (!confirm('.gxw 를 만들려면 GXWorks Agent(Arienax, AGPL-3.0)를 한 번 내려받아야 합니다.\n\n· 크기: 약 371MB (GitHub 공식 릴리스)\n· 설치 위치: %LOCALAPPDATA%\\LadderAgent\\gxworks-agent\n\n지금 내려받을까요?')) return;
+        setGxBusy('GXWorks Agent 내려받는 중…');
+        await fetch(base + '/gxworks/install', { method: 'POST' });
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const st = await (await fetch(base + '/gxworks/status')).json();
+          if (st.error) throw new Error('GXWorks Agent 설치 실패: ' + st.error);
+          if (st.installed && !st.installing) break;
+          setGxBusy(st.total ? `GXWorks Agent ${st.phase} ${Math.round((st.received / st.total) * 100)}% (${Math.round(st.received / 1048576)}/${Math.round(st.total / 1048576)}MB)` : `GXWorks Agent ${st.phase || '준비 중'}…`);
+        }
+      }
+      setGxBusy('GX Works2 프로젝트 만드는 중… (20초 정도)');
+      const comments: Record<string, string> = {};
+      for (const e of project.io) if (e.name || e.comment) comments[e.addr] = e.name || e.comment;
+      const r = await fetch(base + '/gxworks/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ il, comments, cpu: project.cpu }) });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || `브리지 오류 (${r.status})`);
+      const bin = Uint8Array.from(atob(j.gxw), (c) => c.charCodeAt(0));
+      download(`${project.name || 'ladder'}.gxw`, bin, 'application/octet-stream');
+      const compiled = j.native?.gx_compile && j.native.gx_compile !== 'not_run';
+      setToast(`${project.name}.gxw 저장 — ${j.steps ?? '?'}스텝, 코멘트 ${j.comments}개${compiled ? '' : ' (GX Works2 컴파일 확인 안 함)'}`);
+    } catch (e: any) {
+      alert('.gxw 내보내기 실패: ' + (e?.message || e));
+    } finally { setGxBusy(''); }
+  };
+
   const launchBridge = () => { setBridgeWait('launch'); window.location.href = 'ladderagent://start'; };
   const stopBridge = async () => {
     try { await fetch(bridgeUrl.replace(/\/$/, '') + '/shutdown', { method: 'POST' }); } catch { /* */ }
@@ -418,6 +464,7 @@ export default function App() {
           <div className="dropdown">
             <button>내보내기 ▾</button>
             <div className="menu">
+              <button onClick={exportGxw} disabled={!!gxBusy} title="로컬 브리지 + GXWorks Agent 로 GX Works2 프로젝트 파일을 만듭니다">GX Works2 프로젝트 (.gxw)</button>
               <button onClick={() => download(`${project.name}.csv`, utf16(programToGxCsv(project)), 'text/csv')}>GX Works2 명령 리스트 CSV</button>
               <button onClick={() => download(`${project.name}_comment.csv`, utf16(commentsToGxCsv(project.io)), 'text/csv')}>GX Works2 디바이스 코멘트 CSV</button>
               <button onClick={() => download(`${project.name}.txt`, il)}>니모닉 텍스트 (.txt)</button>
@@ -540,6 +587,7 @@ export default function App() {
         </div>
       )}
       {toast && <div className="toast">{toast}</div>}
+      {gxBusy && <div className="toast busy"><span className="spinner" /> {gxBusy}</div>}
     </div>
   );
 }
