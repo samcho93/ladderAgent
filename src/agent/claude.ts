@@ -171,7 +171,7 @@ export function describeApiError(e: any): string {
 export type Connection = 'api' | 'cli' | 'bridge-api' | 'offline';
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:18787';
 
-export interface BridgeHealth { ok: boolean; version?: string; installed?: boolean; platform?: string; model: string; cli: { available: boolean; version: string | null }; api: { configured: boolean }; gxworks?: { installed: boolean; version: string | null; cpus: string[]; gxworks2?: string | null } }
+export interface BridgeHealth { ok: boolean; version?: string; installed?: boolean; platform?: string; model: string; cli: { available: boolean; version: string | null }; api: { configured: boolean }; gxworks?: { installed: boolean; version: string | null; cpus: string[]; gxworks2?: string | null }; update?: { enabled: boolean; latest: string | null; available: boolean; phase: string; received: number; total: number; error: string | null } }
 
 export async function bridgeHealth(url: string, signal?: AbortSignal): Promise<BridgeHealth> {
   const r = await fetch(url.replace(/\/$/, '') + '/health', { signal });

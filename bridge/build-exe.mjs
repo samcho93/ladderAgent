@@ -7,6 +7,7 @@ import { inject } from 'postject';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const OUT = path.resolve(process.argv[2] || 'build/download');
 const TMP = path.resolve('build/tmp');
@@ -49,3 +50,10 @@ if (buf.toString('latin1', pe, pe + 4) !== 'PE\0\0') throw new Error('PE 헤더�
 buf.writeUInt16LE(2, pe + 24 + 68);
 fs.writeFileSync(exe, buf);
 console.log('✓', path.relative(process.cwd(), exe), (fs.statSync(exe).size / 1048576).toFixed(1) + ' MB');
+
+// 자동 업데이트용 버전 정보 (브리지가 download/version.json 을 확인한다)
+const version = /BRIDGE_VERSION = '([\d.]+)'/.exec(fs.readFileSync(path.resolve('bridge/server.mjs'), 'utf8'))[1];
+const exeBuf = fs.readFileSync(exe);
+const manifest = { version, file: 'LadderAgentBridge.exe', size: exeBuf.length, sha256: crypto.createHash('sha256').update(exeBuf).digest('hex'), built: new Date().toISOString() };
+fs.writeFileSync(path.join(OUT, 'version.json'), JSON.stringify(manifest, null, 2));
+console.log('✓ version.json', version);

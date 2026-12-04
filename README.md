@@ -103,7 +103,10 @@ npm run build    # dist/ 정적 파일
    - 관리자 권한이 필요 없고(현재 사용자 레지스트리만 사용), Node.js 설치도 필요 없습니다.
 3. 사이트가 브리지를 감지하면 API 키가 없을 때 **Claude CLI 로 자동 연결**합니다.
 4. 이후에는 PC 를 켜면 브리지가 이미 실행 중이므로 사이트를 열자마자 바로 연결됩니다. 꺼져 있으면 배너의 **▶ 브리지 실행** 버튼(`ladderagent://start`)으로 켭니다.
-5. 제거: 설정(⚙) → **브리지 제거**, 또는 `LadderAgentBridge.exe --uninstall`. 로그는 `%LOCALAPPDATA%\LadderAgent\bridge.log`.
+5. **자동 업데이트(1.6.0 이상)**: 브리지가 시작 20초 뒤와 6시간마다 사이트의 `download/version.json` 을 확인해, 새 버전이 있으면
+   exe 를 받아(크기·SHA-256 확인) 스스로 교체·재시작합니다. 사이트를 열었을 때 브리지가 구버전이면 즉시 업데이트를 요청합니다.
+   1.5.0 이하는 이 기능이 없어 배너의 **⬇ 브리지 업데이트** 로 한 번만 새 파일을 받아 실행하면 됩니다. 끄려면 환경 변수 `LADDERAGENT_NO_AUTOUPDATE=1`.
+6. 제거: 설정(⚙) → **브리지 제거**, 또는 `LadderAgentBridge.exe --uninstall`. 로그는 `%LOCALAPPDATA%\LadderAgent\bridge.log`.
 
 - Claude CLI 모드를 쓰려면 그 PC 에 Claude Code 가 설치·로그인되어 있어야 합니다 (PowerShell: `irm https://claude.ai/install.ps1 | iex` 후 `claude` 실행).
 - macOS/Linux: `ladderagent-bridge.cjs` 를 받아 `node ladderagent-bridge.cjs` 로 실행합니다 (Node.js 20 이상).

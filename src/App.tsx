@@ -93,6 +93,10 @@ export default function App() {
   const [health, setHealth] = useState<{ state: 'idle' | 'checking' | 'ok' | 'fail'; info?: BridgeHealth; error?: string }>({ state: 'idle' });
   const [bridgeSt, setBridgeSt] = useState<{ state: 'unknown' | 'running' | 'missing'; info?: BridgeHealth }>({ state: 'unknown' });
   const [bridgeWait, setBridgeWait] = useState<'' | 'install' | 'launch'>('');
+  /** 배포 사이트의 최신 브리지 버전 (download/version.json) */
+  const [latestBridge, setLatestBridge] = useState('');
+  const latestRef = useRef(''); latestRef.current = latestBridge;
+  const [bridgeUpdating, setBridgeUpdating] = useState('');
   const [bannerHidden, setBannerHidden] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -227,10 +231,11 @@ export default function App() {
   //   사이트를 열면 브리지를 찾고, 있으면 (API 키가 없을 때) Claude CLI 로 자동 연결한다.
   //   없으면 설치(다운로드) / 실행(ladderagent:// 링크) 배너를 보여 주고, 연결될 때까지 확인한다.
   const connRef = useRef({ conn, apiKey }); connRef.current = { conn, apiKey };
+  const bridgeInfoRef = useRef<BridgeHealth | undefined>(undefined); bridgeInfoRef.current = bridgeSt.info;
   const probeBridge = useCallback(async (autoSwitch: boolean): Promise<boolean> => {
     try {
       const info = await fetchBridgeHealth(bridgeUrl, 4000);
-      setBridgeSt({ state: 'running', info }); setHealth({ state: 'ok', info });
+      setBridgeSt({ state: 'running', info }); setHealth({ state: 'ok', info }); bridgeInfoRef.current = info;
       save(LS_BRIDGE_INSTALLED, '1');
       const { conn: c, apiKey: k } = connRef.current;
       if (autoSwitch && (c === 'offline' || (c === 'api' && !k))) {
@@ -248,7 +253,8 @@ export default function App() {
     if (!bridgeWait) return;
     const t0 = Date.now();
     const id = window.setInterval(async () => {
-      if (await probeBridge(true)) setBridgeWait('');
+      // 설치 대기 중에는 구버전이 아직 응답해도 새 버전으로 바뀔 때까지 기다린다
+      if ((await probeBridge(true)) && (bridgeWait !== 'install' || !latestRef.current || !verLess(bridgeInfoRef.current?.version, latestRef.current))) setBridgeWait('');
       else if (Date.now() - t0 > 300000) setBridgeWait('');
     }, 2000);
     return () => window.clearInterval(id);
@@ -258,6 +264,37 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [bridgeSt.state, probeBridge]);
+  // ───────── 브리지 자동 업데이트 ─────────
+  //   1.6.0 이상: 브리지에 /update 를 요청하면 스스로 새 exe 를 받아 교체한다.
+  //   그 이전 버전: 자동 업데이트 기능이 없으므로 새 설치 파일을 한 번 받아 실행하도록 안내한다.
+  useEffect(() => {
+    fetch('./download/version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((m) => { if (m?.version) setLatestBridge(m.version); }).catch(() => {});
+  }, []);
+  const bridgeOutdated = bridgeSt.state === 'running' && !!latestBridge && verLess(bridgeSt.info?.version, latestBridge);
+  const canSelfUpdate = !!bridgeSt.info?.update?.enabled;
+  useEffect(() => {
+    if (!bridgeOutdated || !canSelfUpdate || bridgeUpdating) return;
+    const from = bridgeSt.info?.version, to = latestBridge, base = bridgeUrl.replace(/\/$/, '');
+    setBridgeUpdating(`브리지 업데이트 중 v${from} → v${to}…`);
+    let stop = false;
+    (async () => {
+      try { await fetch(base + '/update', { method: 'POST' }); } catch { /* */ }
+      const t0 = Date.now();
+      while (!stop && Date.now() - t0 < 300000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        try {
+          const info = await fetchBridgeHealth(bridgeUrl, 3000);
+          if (!verLess(info.version, to)) { setBridgeSt({ state: 'running', info }); setHealth({ state: 'ok', info }); setToast(`브리지를 v${info.version} 로 업데이트했습니다`); break; }
+          const u = info.update;
+          if (u?.error) { setToast('브리지 업데이트 실패: ' + u.error); break; }
+          if (u?.total) setBridgeUpdating(`브리지 업데이트 중 v${from} → v${to} — ${u.phase} ${Math.round((u.received / u.total) * 100)}%`);
+        } catch { /* 교체 중에는 잠시 응답이 없다 */ }
+      }
+      if (!stop) setBridgeUpdating('');
+    })();
+    return () => { stop = true; setBridgeUpdating(''); };
+  }, [bridgeOutdated, canSelfUpdate]); // eslint-disable-line
+
   /** GX Works2 프로젝트(.gxw) — 브리지가 GXWorks Agent 로 템플릿에 프로그램·코멘트를 써 넣는다.
    *  download: 브라우저로 내려받기 · open: 문서\LadderAgent 에 저장하고 GX Works2 로 열기 */
   const exportGxw = async (mode: 'download' | 'open' = 'download') => {
@@ -329,6 +366,16 @@ export default function App() {
         {bridgeWait === 'install' && <small>다운로드한 <b>LadderAgentBridge.exe</b> 를 실행하세요. "Windows의 PC 보호" 창이 뜨면 <b>추가 정보 → 실행</b>을 누릅니다.</small>}
         {bridgeWait === 'launch' && <small>브라우저가 "LadderAgent Bridge 열기"를 물으면 허용하세요. (항상 허용을 체크하면 다음부터 묻지 않습니다)</small>}
         <button className="link" onClick={() => setBridgeWait('')}>취소</button>
+      </div>
+    )
+    : bridgeOutdated && !canSelfUpdate ? (
+      <div className="bridge-banner">
+        <b>새 브리지 v{latestBridge} 가 있습니다 (현재 v{bridgeSt.info?.version || '?'}).</b>
+        <small>이번 한 번만 새 설치 파일을 받아 실행하면 기존 브리지를 교체하고, 이후로는 브리지가 스스로 업데이트합니다.</small>
+        <div className="row">
+          <a className="btn primary" href={DL_EXE} download onClick={() => setBridgeWait('install')}>⬇ 브리지 업데이트 (Windows)</a>
+          <button className="link" onClick={() => setBannerHidden(true)}>닫기</button>
+        </div>
       </div>
     )
     : bridgeSt.state === 'missing' ? (
@@ -604,6 +651,7 @@ export default function App() {
       )}
       {toast && <div className="toast">{toast}</div>}
       {gxBusy && <div className="toast busy"><span className="spinner" /> {gxBusy}</div>}
+      {bridgeUpdating && !gxBusy && <div className="toast busy"><span className="spinner" /> {bridgeUpdating}</div>}
     </div>
   );
 }

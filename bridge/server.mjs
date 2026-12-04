@@ -18,8 +18,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gxStatus, gxInstall, gxExport, gxOpen, findGxWorks2 } from './gxworks.mjs';
+import { startAutoUpdate, updateStatus, checkUpdate, applyUpdate } from './updater.mjs';
 
-export const BRIDGE_VERSION = '1.5.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈로 · 1.4.0: GX Works2 .gxw 내보내기 · 1.5.0: GX Works2 에서 열기
+export const BRIDGE_VERSION = '1.6.0';   // 1.3.0: Claude CLI 연결을 SamStudy 공통 모듈로 · 1.4.0: GX Works2 .gxw 내보내기 · 1.5.0: GX Works2 에서 열기 · 1.6.0: 자동 업데이트
 const PORT = Number(process.env.PORT || 18787);
 const HOST = process.env.HOST || '127.0.0.1';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
@@ -214,6 +215,7 @@ function health() {
     installed: IS_EXE && isInstalledCopy(),
     cli: { available: !!c.version, version: c.version, bin: c.bin },
     api: { configured: apiConfigured() },
+    update: (({ enabled, latest, available, phase, received, total, error }) => ({ enabled, latest, available, phase, received, total, error }))(updateStatus()),
     gxworks: { ...(({ installed, version, cpus }) => ({ installed, version, cpus }))(gxStatus()), gxworks2: findGxWorks2() },
   };
 }
@@ -262,6 +264,15 @@ const server = http.createServer(async (req, res) => {
       }
       return send(400, { ok: false, error: "mode 는 'cli' 또는 'api'" });
     }
+    // 브리지 자동 업데이트: GET 상태 · POST 확인 후 새 버전이 있으면 받아서 교체
+    if (req.method === 'GET' && req.url === '/update') return send(200, { ok: true, ...updateStatus() });
+    if (req.method === 'POST' && req.url === '/update') {
+      if (!updateStatus().enabled) return send(400, { ok: false, error: '설치된 브리지(exe)에서만 자동 업데이트할 수 있습니다' });
+      const s = await checkUpdate();
+      if (!s.available) return send(200, { ok: true, updated: false, ...updateStatus() });
+      applyUpdate().catch(() => {});
+      return send(202, { ok: true, updating: true, from: BRIDGE_VERSION, to: s.latest });
+    }
     // GX Works2 프로젝트(.gxw) 내보내기 (GXWorks Agent)
     if (req.method === 'GET' && req.url === '/gxworks/status') return send(200, { ok: true, ...gxStatus() });
     if (req.method === 'POST' && req.url === '/gxworks/install') return send(200, { ok: true, ...gxInstall() });
@@ -300,6 +311,7 @@ async function main() {
     process.exit(1);
   });
   server.listen(PORT, HOST, () => {
+    startAutoUpdate({ version: BRIDGE_VERSION, appDir: APP_DIR, enabled: IS_EXE && WIN && isInstalledCopy() });
     const h = health();
     console.log(`LadderAgent 브리지 v${BRIDGE_VERSION}: http://${HOST}:${PORT}${IS_EXE ? ` (${process.execPath})` : ''}`);
     console.log(`  Claude CLI : ${h.cli.version ? `${h.cli.version} (${h.cli.bin})` : '찾지 못함 — Claude Code 설치 또는 CLAUDE_BIN 지정'}`);
